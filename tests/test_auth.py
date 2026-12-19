@@ -42,12 +42,11 @@ async def test_token_with_appended_uid_is_recovered(client):
     assert conv["uid"] == "u1"
 
 
-async def test_allowed_uids_enforced(tmp_path, monkeypatch):
+async def test_allowed_uids_enforced(tmp_path):
     import httpx
 
     s = Settings(_env_file=None, api_token=TOKEN, allowed_uids="good",
                  database_path=str(tmp_path / "x.db"))
-    monkeypatch.setattr("omi_bridge.auth.get_settings", lambda: s)
     app = create_app(s)
     await app.state.db.init()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
@@ -66,3 +65,29 @@ def test_refuses_to_start_without_token(tmp_path):
 async def test_api_docs_and_schema_are_disabled(client, path):
     assert (await client.get(path)).status_code == 404
     assert (await client.get(path, headers=AUTH)).status_code == 404
+
+
+async def test_auth_uses_the_settings_passed_to_create_app_not_the_environment(
+    tmp_path, monkeypatch
+):
+    import httpx
+
+    from omi_bridge import config
+
+    monkeypatch.setenv("API_TOKEN", "env-token")
+    monkeypatch.setenv("ALLOWED_UIDS", "only-env-uid")
+    config.get_settings.cache_clear()
+    try:
+        s = Settings(_env_file=None, api_token=TOKEN, allowed_uids="",
+                     database_path=str(tmp_path / "z.db"))
+        app = create_app(s)
+        await app.state.db.init()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://t") as c:
+            ok = await c.post("/omi/conversation", params={"uid": "someone"},
+                              headers=AUTH, json={})
+            env = await c.post("/omi/conversation", params={"uid": "someone"},
+                               headers={"Authorization": "Bearer env-token"}, json={})
+    finally:
+        config.get_settings.cache_clear()
+    assert (ok.status_code, env.status_code) == (200, 401)

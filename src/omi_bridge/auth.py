@@ -7,7 +7,7 @@ from urllib.parse import parse_qs
 
 from fastapi import HTTPException, Request
 
-from .config import Settings, get_settings
+from .config import Settings
 
 
 def _split_token_and_uid(raw: str) -> tuple[str, str | None]:
@@ -53,9 +53,14 @@ def check_startup_config(settings: Settings) -> None:
         )
 
 
+def _settings(request: Request) -> Settings:
+    """The Settings instance the app was created with (not the environment's)."""
+    return request.app.state.settings
+
+
 async def require_auth(request: Request) -> str | None:
     """FastAPI dependency. Returns the uid hint recovered from the token, if any."""
-    settings = get_settings()
+    settings = _settings(request)
     token, uid_hint = extract_credentials(request)
     if settings.api_token:
         if not token or not token_matches(token, settings.api_token):
@@ -68,7 +73,7 @@ async def require_auth(request: Request) -> str | None:
 def resolve_uid(request: Request, uid_hint: str | None) -> str | None:
     """Pick the Omi user id and enforce ALLOWED_UIDS if configured."""
     uid = request.query_params.get("uid") or uid_hint
-    allowed = get_settings().allowed_uid_set
+    allowed = _settings(request).allowed_uid_set
     if allowed and uid not in allowed:
         raise HTTPException(status_code=403, detail="uid not allowed")
     return uid

@@ -7,3 +7,4 @@
 - Optional LLM enrichment (OpenAI-compatible endpoint), off by default.
 - Omi simulator and fake Deepgram backend for testing without hardware.
 - Docker image, docker-compose, nginx example, CI.
+- Hardening from review: STT server fails closed without `STT_TOKEN`; request body/segment/field/session limits; `/docs` and `/openapi.json` disabled; auth uses the app's own Settings; unexpected JSON types are stored as text.

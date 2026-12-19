@@ -43,7 +43,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             task.cancel()
 
-    app = FastAPI(title="omi-selfhost-bridge", version=__version__, lifespan=lifespan)
+    # The interactive docs and the schema are unauthenticated by FastAPI's
+    # default, so they are switched off: every route here needs the token.
+    app = FastAPI(
+        title="omi-selfhost-bridge",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
     app.state.db = db
     app.state.settings = settings

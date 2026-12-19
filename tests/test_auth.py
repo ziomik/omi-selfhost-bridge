@@ -60,3 +60,9 @@ async def test_allowed_uids_enforced(tmp_path, monkeypatch):
 def test_refuses_to_start_without_token(tmp_path):
     with pytest.raises(RuntimeError, match="API_TOKEN"):
         create_app(Settings(_env_file=None, database_path=str(tmp_path / "y.db")))
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"])
+async def test_api_docs_and_schema_are_disabled(client, path):
+    assert (await client.get(path)).status_code == 404
+    assert (await client.get(path, headers=AUTH)).status_code == 404

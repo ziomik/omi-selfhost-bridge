@@ -205,6 +205,7 @@ The original webhook payload is kept in the database (`raw_payload`) so you can 
 * Authentication is a shared secret compared in constant time; the API **fails closed** (no token → it won't start). `ALLOW_INSECURE_NO_TOKEN=true` exists for local experiments only.
 * The STT server **fails closed** too: without `STT_TOKEN` it refuses to start, because an open WebSocket lets anyone use your Deepgram credit and inject transcripts. `ALLOW_INSECURE_NO_STT_TOKEN=true` is an explicit opt-out for local experiments; it logs a strong warning.
 * The token travels in the URL because Omi's webhook fields are URL-only. Access logging is therefore disabled in `omi-bridge-api`; keep it off in your reverse proxy as well (see the nginx example). Use a long random token and rotate it if it leaks.
+* The interactive API docs (`/docs`, `/redoc`) and the schema (`/openapi.json`) are disabled; the only unauthenticated route is `/healthz`.
 * Request size is limited: bodies above ~5 MB get HTTP 413, and there are caps on segments per request, text field length, and open real-time sessions (see `MAX_*` in `.env.example`). Your reverse proxy should enforce a limit too (the nginx example does).
 * Data at rest is **not encrypted**. Protect the SQLite file with disk encryption and file permissions.
 * Audio is sent to **Deepgram** for transcription (and transcript text to your LLM endpoint if you enable enrichment). Read their terms.

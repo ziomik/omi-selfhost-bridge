@@ -71,7 +71,7 @@ cp .env.example .env
 # put a random secret in API_TOKEN and another one in STT_TOKEN (both are required):
 python -c "import secrets; print(secrets.token_urlsafe(32))"   # run twice, paste into .env
 
-pytest -q                       # 52 tests, a few seconds
+pytest -q                       # 67 tests, a few seconds
 ```
 
 Run the stack and exercise it with the simulator. Open three terminals (virtualenv active in each, in the project directory so `.env` is picked up):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -98,6 +99,37 @@ async def _make_received_at_unique(db: aiosqlite.Connection) -> None:
         previous = value
 
 
+
+
+def public_segments(raw: Any) -> list[dict[str, Any]]:
+    """The documented, bounded shape of stored transcript segments for the read API.
+
+    Only these fields leave the bridge: ``text``, ``speaker``, ``speakerId``, ``is_user``,
+    ``start`` and ``end`` (anything else a sender put in a segment stays in the database).
+    Values are coerced to plain types so clients can rely on the shape.
+    """
+    try:
+        items = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return []
+    out: list[dict[str, Any]] = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        seg: dict[str, Any] = {"text": str(item.get("text") or "")}
+        seg["speaker"] = str(item["speaker"])[:100] if item.get("speaker") is not None else None
+        sid = item.get("speakerId")
+        seg["speakerId"] = sid if isinstance(sid, int) and not isinstance(sid, bool) else None
+        flag = item.get("is_user")
+        seg["is_user"] = flag if isinstance(flag, bool) else None
+        for key in ("start", "end"):
+            num = item.get(key)
+            ok = isinstance(num, (int, float)) and not isinstance(num, bool)
+            seg[key] = float(num) if ok and math.isfinite(num) else None
+        out.append(seg)
+    return out
+
+
 class Database:
     def __init__(self, path: str) -> None:
         self.path = path
@@ -179,6 +211,7 @@ class Database:
         order: str = "newest",
         with_transcript: bool = False,
         with_received_at: bool = False,
+        with_segments: bool = False,
     ) -> list[dict[str, Any]]:
         """List conversations.
 
@@ -206,6 +239,8 @@ class Database:
         )
         if with_transcript:
             columns += ", transcript_text"
+        if with_segments:
+            columns += ", transcript_segments"
         if with_received_at or updated_asc:
             columns += ", received_at"
         order_by = (
@@ -219,7 +254,11 @@ class Database:
                 f"ORDER BY {order_by} LIMIT ? OFFSET ?",
                 (*args, limit, offset),
             )
-            return [dict(r) for r in await cur.fetchall()]
+            rows = [dict(r) for r in await cur.fetchall()]
+        if with_segments:
+            for row in rows:
+                row["transcript_segments"] = public_segments(row["transcript_segments"])
+        return rows
 
     # ── daily summaries ──────────────────────────────────────────────────────
 

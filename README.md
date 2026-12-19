@@ -30,7 +30,7 @@ curl -H "Authorization: Bearer $API_TOKEN" "http://127.0.0.1:8000/api/conversati
 
 Then point the Omi app's webhook and *Custom* transcription fields at your server ([details below](#connecting-the-real-omi-app)). No pendant at hand? The [simulator](#quickstart-about-5-minutes-no-pendant-no-api-key) lets you try everything first.
 
-> **Status: early (v0.2).** The Python code (webhooks, STT server, sessions, simulator) is covered by automated tests and an end-to-end run against the bundled **Omi simulator**. The Dockerfile and `docker-compose.yml` were built and run with fake tokens and the simulator (Docker Compose v5.1.4); the nginx example has **not** been tested (the GitHub CI workflow runs on every push and is green). The architecture comes from the author's personal setup, which was used daily with a real Omi pendant (firmware 3.0.19, Custom STT and webhooks) until the device failed (battery). This repository is a clean rewrite for public use: the rewrite is tested with the simulator and automated tests and has **not** been repeated on real hardware, because the author's pendant is out of service. See [Known limitations](#known-limitations). Issues and field reports from real devices are very welcome.
+> **Status: early (v0.3).** The Python code (webhooks, STT server, sessions, simulator) is covered by automated tests and an end-to-end run against the bundled **Omi simulator**. The Dockerfile and `docker-compose.yml` were built and run with fake tokens and the simulator (Docker Compose v5.1.4); the nginx example has **not** been tested (the GitHub CI workflow runs on every push and is green). The architecture comes from the author's personal setup, which was used daily with a real Omi pendant (firmware 3.0.19, Custom STT and webhooks) until the device failed (battery). This repository is a clean rewrite for public use: the rewrite is tested with the simulator and automated tests and has **not** been repeated on real hardware, because the author's pendant is out of service. See [Known limitations](#known-limitations). Issues and field reports from real devices are very welcome.
 
 ## Architecture
 
@@ -143,7 +143,7 @@ The compose file sets the container-side paths and hosts for you. If you run the
 
 ## Part of a small family
 
-This project only receives and stores. [omi-alterego](https://github.com/ziomik/omi-alterego) is an optional layer that reads this API to add tags, summaries, memory and more, and [omi-selfhost-stack](https://github.com/ziomik/omi-selfhost-stack) runs both with one `docker compose`. Compatibility: bridge 0.2.x (`api_version` 1) works with omi-alterego 0.1.x and omi-selfhost-stack 0.1.x.
+This project only receives and stores. [omi-alterego](https://github.com/ziomik/omi-alterego) is an optional layer that reads this API to add tags, summaries, memory and more, and [omi-selfhost-stack](https://github.com/ziomik/omi-selfhost-stack) runs both with one `docker compose`. Compatibility: bridge 0.2.x and 0.3.x (`api_version` 1) work with omi-alterego 0.1.x; omi-alterego's optional "twin" needs 0.3.0 for `include=segments`.
 
 ## Connecting the real Omi app
 
@@ -193,12 +193,12 @@ All endpoints need the token: `?token=`, `Authorization: Bearer <token>`, or the
 | Endpoint | Description |
 |---|---|
 | `GET /api/conversations?q=&uid=&limit=&offset=` | List/search, newest first (metadata only) |
-| `GET /api/conversations?order=updated_asc&updated_since=<epoch or ISO>&include=transcript,received_at` | Incremental sync for other tools: oldest write first, only rows written after the cursor; `include` adds `transcript_text` and/or `received_at` |
+| `GET /api/conversations?order=updated_asc&updated_since=<epoch or ISO>&include=transcript,segments,received_at` | Incremental sync for other tools: oldest write first, only rows written after the cursor; `include` adds `transcript_text`, per-speaker `transcript_segments` and/or `received_at` |
 | `GET /api/conversations/{id}` | One conversation with transcript segments and action items |
 | `GET /api/daily-summaries?uid=&limit=` | Daily summaries |
 | `GET /healthz` | Liveness and versions (`version`, `api_version`); no auth, no data |
 
-**API contract.** `api_version` in `/healthz` is the version of this read API that other projects (such as [omi-alterego](https://github.com/ziomik/omi-alterego)) check for compatibility. It only changes when something existing changes incompatibly; new optional parameters and fields do not bump it. To sync incrementally, call with `order=updated_asc&include=transcript,received_at`, then use the `received_at` of the last row as the next `updated_since` (exclusive; re-sending a conversation updates its `received_at`, so edits are picked up too). From 0.2.0 every write gets a `received_at` that is strictly greater than all earlier ones (assigned inside the database write, so concurrent writers cannot land behind a cursor, and there are no ties); timestamps from older versions that happened to be equal are made distinct on startup. `updated_since` must be a finite, non-negative time; with `include=transcript`, `limit` is at most 100.
+**API contract.** `api_version` in `/healthz` is the version of this read API that other projects (such as [omi-alterego](https://github.com/ziomik/omi-alterego)) check for compatibility. It only changes when something existing changes incompatibly; new optional parameters and fields do not bump it. To sync incrementally, call with `order=updated_asc&include=transcript,received_at`, then use the `received_at` of the last row as the next `updated_since` (exclusive; re-sending a conversation updates its `received_at`, so edits are picked up too). From 0.2.0 every write gets a `received_at` that is strictly greater than all earlier ones (assigned inside the database write, so concurrent writers cannot land behind a cursor, and there are no ties); timestamps from older versions that happened to be equal are made distinct on startup. `updated_since` must be a finite, non-negative time; with `include=transcript`, `limit` is at most 100. `include=segments` (0.3.0) returns each conversation's `transcript_segments` reduced to the fields `text`, `speaker`, `speakerId`, `is_user`, `start`, `end` (plain types; any other field a sender included stays in the database and is not served), with `limit` at most 50.
 
 The original webhook payload is kept in the database (`raw_payload`) so you can re-process it later; it is not returned by the API.
 

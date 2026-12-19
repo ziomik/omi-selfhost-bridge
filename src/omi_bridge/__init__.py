@@ -1,6 +1,6 @@
 """omi-selfhost-bridge: self-hosted webhook receiver and STT server for Omi."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 # Version of the HTTP read-API contract that other projects (e.g. omi-alterego)
 # can depend on. Only ever increases, and only when something existing changes

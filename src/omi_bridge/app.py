@@ -27,6 +27,7 @@ from .sessions import flusher_loop
 log = logging.getLogger(__name__)
 
 MAX_LIMIT_WITH_TRANSCRIPT = 100
+MAX_LIMIT_WITH_SEGMENTS = 50
 
 Uid = Annotated[str | None, Depends(require_auth)]
 
@@ -186,11 +187,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             default=None, description="Only rows written after this epoch time or ISO timestamp"
         ),
         order: str = Query(default="newest", pattern="^(newest|updated_asc)$"),
-        include: str = Query(default="", description="Comma list: transcript, received_at"),
+        include: str = Query(
+            default="", description="Comma list: transcript, segments, received_at"
+        ),
     ) -> list[dict[str, Any]]:
         since = _parse_since(updated_since)
         wanted = {part.strip() for part in include.split(",") if part.strip()}
-        unknown = wanted - {"transcript", "received_at"}
+        unknown = wanted - {"transcript", "segments", "received_at"}
         if unknown:
             raise HTTPException(
                 status_code=422, detail=f"Unknown include value(s): {', '.join(sorted(unknown))}"
@@ -200,9 +203,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=422,
                 detail=f"limit is at most {MAX_LIMIT_WITH_TRANSCRIPT} with include=transcript",
             )
+        if "segments" in wanted and limit > MAX_LIMIT_WITH_SEGMENTS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"limit is at most {MAX_LIMIT_WITH_SEGMENTS} with include=segments",
+            )
         return await db.list_conversations(
             uid=uid, q=q, limit=limit, offset=offset, updated_since=since, order=order,
             with_transcript="transcript" in wanted, with_received_at="received_at" in wanted,
+            with_segments="segments" in wanted,
         )
 
     @app.get("/api/conversations/{conv_id}")

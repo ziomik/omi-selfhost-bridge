@@ -282,3 +282,73 @@ async def test_received_at_is_indexed_so_sync_and_writes_stay_cheap(app):
         )
         plan += " ".join(str(tuple(r)) for r in await cur.fetchall())
     assert "idx_conversations_received" in plan
+
+
+# ── include=segments (used by omi-alterego's twin) ───────────────────────────
+
+
+async def post_segments(client, conv_id, segments):
+    r = await client.post("/omi/conversation", headers=AUTH, json={
+        "id": conv_id, "started_at": "2026-01-01T10:00:00+00:00", "transcript_segments": segments})
+    assert r.status_code == 200
+
+
+async def test_include_segments_returns_the_documented_shape(client):
+    await post_segments(client, "s1", [
+        {"text": "hello there", "speaker": "SPEAKER_00", "speakerId": 0, "is_user": True,
+         "start": 0.0, "end": 2.5, "translations": ["x"], "secret_field": "do not leak"},
+        {"text": "hi", "speaker": "SPEAKER_01", "speakerId": 1, "is_user": False,
+         "start": 3, "end": 4}])
+    (row,) = (await client.get("/api/conversations", headers=AUTH,
+                               params={"include": "segments"})).json()
+    assert [set(s) for s in row["transcript_segments"]] == [
+        {"text", "speaker", "speakerId", "is_user", "start", "end"}] * 2
+    first, second = row["transcript_segments"]
+    assert first == {"text": "hello there", "speaker": "SPEAKER_00", "speakerId": 0,
+                     "is_user": True, "start": 0.0, "end": 2.5}
+    assert second["is_user"] is False and second["start"] == 3.0
+    assert "secret_field" not in json.dumps(row)
+    assert "transcript_text" not in row  # only what was asked for
+
+
+async def test_segments_are_absent_unless_requested_and_default_shape_is_unchanged(client):
+    await post_segments(client, "s1", [{"text": "x y z", "speaker": "A"}])
+    row = (await client.get("/api/conversations", headers=AUTH)).json()[0]
+    assert "transcript_segments" not in row
+    assert set(row) == {"id", "uid", "title", "overview", "emoji", "category", "started_at",
+                        "finished_at", "duration_seconds", "source"}
+
+
+async def test_odd_stored_segments_are_coerced_to_plain_types(client):
+    await post_segments(client, "odd", [
+        {"text": ["a", "b"], "speaker": 7, "speakerId": "x", "is_user": "yes",
+         "start": "1", "end": None},
+        "not a dict", None, {"text": None}])
+    (row,) = (await client.get("/api/conversations", headers=AUTH,
+                               params={"include": "segments"})).json()
+    segs = row["transcript_segments"]
+    assert len(segs) == 2
+    assert segs[0] == {"text": "['a', 'b']", "speaker": "7", "speakerId": None,
+                       "is_user": None, "start": None, "end": None}
+    assert segs[1]["text"] == "" and segs[1]["speaker"] is None
+
+
+async def test_segments_limit_is_capped_and_auth_still_applies(client):
+    ok = await client.get("/api/conversations", headers=AUTH,
+                          params={"include": "segments", "limit": 50})
+    assert ok.status_code == 200
+    too_many = await client.get("/api/conversations", headers=AUTH,
+                                params={"include": "segments", "limit": 51})
+    assert too_many.status_code == 422
+    assert (await client.get("/api/conversations",
+                             params={"include": "segments"})).status_code == 401
+
+
+async def test_segments_combine_with_incremental_sync(client):
+    await post_segments(client, "a", [{"text": "one two", "is_user": True}])
+    await post_segments(client, "b", [{"text": "three four", "is_user": False}])
+    rows = (await client.get("/api/conversations", headers=AUTH, params={
+        "order": "updated_asc", "include": "transcript,segments,received_at"})).json()
+    assert [r["id"] for r in rows] == ["a", "b"]
+    assert rows[0]["transcript_segments"][0]["is_user"] is True
+    assert rows[1]["transcript_text"] == "three four" and "received_at" in rows[1]

@@ -2,7 +2,7 @@
 
 ## 0.3.0 – 2026-12-19
 Additive; defaults unchanged; `api_version` stays 1.
-- `GET /api/conversations?include=segments` returns per-speaker `transcript_segments` limited to `text`, `speaker`, `speakerId`, `is_user`, `start`, `end` with plain, bounded types (other stored fields are not served); `limit` is at most 50 with it. Used by omi-alterego's optional twin to tell the owner's words from other speakers' (never the other way round).
+- `GET /api/conversations?include=segments` returns per-speaker `transcript_segments` limited to `text`, `speaker`, `speakerId`, `is_user`, `start`, `end` with plain, bounded types (other stored fields are not served by this parameter; `GET /api/conversations/{id}` is unchanged) and at most 2,000 segments per conversation (`transcript_segments_truncated` marks a cut); `limit` is at most 50 with it. Used by omi-alterego's optional twin to tell the owner's words from other speakers' (never the other way round).
 
 ## 0.2.0 – 2026-12-19
 Additive read-API changes for incremental sync by other tools; nothing existing changes meaning and defaults are unchanged.

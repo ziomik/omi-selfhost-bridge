@@ -352,3 +352,21 @@ async def test_segments_combine_with_incremental_sync(client):
     assert [r["id"] for r in rows] == ["a", "b"]
     assert rows[0]["transcript_segments"][0]["is_user"] is True
     assert rows[1]["transcript_text"] == "three four" and "received_at" in rows[1]
+
+
+async def test_segments_per_conversation_are_capped_and_the_cut_is_marked(client, monkeypatch):
+    monkeypatch.setattr("omi_bridge.db.MAX_SEGMENTS_SERVED", 3)
+    await post_segments(client, "long", [{"text": f"line {i}"} for i in range(5)])
+    await post_segments(client, "short", [{"text": "only"}])
+    rows = {r["id"]: r for r in (await client.get(
+        "/api/conversations", headers=AUTH, params={"include": "segments"})).json()}
+    texts = [s["text"] for s in rows["long"]["transcript_segments"]]
+    assert texts == ["line 0", "line 1", "line 2"]
+    assert rows["long"]["transcript_segments_truncated"] is True
+    assert "transcript_segments_truncated" not in rows["short"]
+
+
+async def test_single_conversation_endpoint_is_unchanged(client):
+    await post_segments(client, "raw", [{"text": "hi", "custom": "kept"}])
+    conv = (await client.get("/api/conversations/raw", headers=AUTH)).json()
+    assert conv["transcript_segments"][0]["custom"] == "kept"

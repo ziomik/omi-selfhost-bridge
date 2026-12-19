@@ -101,19 +101,25 @@ async def _make_received_at_unique(db: aiosqlite.Connection) -> None:
 
 
 
-def public_segments(raw: Any) -> list[dict[str, Any]]:
+MAX_SEGMENTS_SERVED = 2_000
+
+
+def public_segments(
+    raw: Any, limit: int = MAX_SEGMENTS_SERVED
+) -> tuple[list[dict[str, Any]], bool]:
     """The documented, bounded shape of stored transcript segments for the read API.
 
     Only these fields leave the bridge: ``text``, ``speaker``, ``speakerId``, ``is_user``,
     ``start`` and ``end`` (anything else a sender put in a segment stays in the database).
-    Values are coerced to plain types so clients can rely on the shape.
+    Values are coerced to plain types so clients can rely on the shape. At most ``limit``
+    segments are returned; the second value says whether the rest was left out.
     """
     try:
         items = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
-        return []
+        return [], False
     out: list[dict[str, Any]] = []
-    for item in items if isinstance(items, list) else []:
+    for idx, item in enumerate(items if isinstance(items, list) else []):
         if not isinstance(item, dict):
             continue
         seg: dict[str, Any] = {"text": str(item.get("text") or "")}
@@ -127,7 +133,9 @@ def public_segments(raw: Any) -> list[dict[str, Any]]:
             ok = isinstance(num, (int, float)) and not isinstance(num, bool)
             seg[key] = float(num) if ok and math.isfinite(num) else None
         out.append(seg)
-    return out
+        if len(out) >= limit:
+            return out, any(isinstance(x, dict) for x in items[idx + 1 :])
+    return out, False
 
 
 class Database:
@@ -257,7 +265,12 @@ class Database:
             rows = [dict(r) for r in await cur.fetchall()]
         if with_segments:
             for row in rows:
-                row["transcript_segments"] = public_segments(row["transcript_segments"])
+                segs, truncated = public_segments(
+                    row["transcript_segments"], MAX_SEGMENTS_SERVED
+                )
+                row["transcript_segments"] = segs
+                if truncated:
+                    row["transcript_segments_truncated"] = True
         return rows
 
     # ── daily summaries ──────────────────────────────────────────────────────

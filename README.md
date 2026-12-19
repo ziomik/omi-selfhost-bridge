@@ -30,7 +30,7 @@ curl -H "Authorization: Bearer $API_TOKEN" "http://127.0.0.1:8000/api/conversati
 
 Then point the Omi app's webhook and *Custom* transcription fields at your server ([details below](#connecting-the-real-omi-app)). No pendant at hand? The [simulator](#quickstart-about-5-minutes-no-pendant-no-api-key) lets you try everything first.
 
-> **Status: early (v0.2).** The Python code (webhooks, STT server, sessions, simulator) is covered by automated tests and an end-to-end run against the bundled **Omi simulator**. The Dockerfile and `docker-compose.yml` were built and run with fake tokens and the simulator (Docker Compose v5.1.4); the nginx example and the GitHub CI workflow have **not** been tested. It has **not yet been verified with a physical Omi device or the live Omi app** – see [Known limitations](#known-limitations). Issues and field reports are very welcome.
+> **Status: early (v0.2).** The Python code (webhooks, STT server, sessions, simulator) is covered by automated tests and an end-to-end run against the bundled **Omi simulator**. The Dockerfile and `docker-compose.yml` were built and run with fake tokens and the simulator (Docker Compose v5.1.4); the nginx example and the GitHub CI workflow have **not** been tested. The architecture comes from the author's personal setup, which was used daily with a real Omi pendant (firmware 3.0.19, Custom STT and webhooks) until the device failed (battery). This repository is a clean rewrite for public use: the rewrite is tested with the simulator and automated tests and has **not** been repeated on real hardware, because the author's pendant is out of service. See [Known limitations](#known-limitations). Issues and field reports from real devices are very welcome.
 
 ## Architecture
 
@@ -224,7 +224,7 @@ The original webhook payload is kept in the database (`raw_payload`) so you can 
 
 ## Known limitations
 
-* **Not verified with real hardware yet.** Tested with the simulator and a fake Deepgram backend only. Payload shapes were checked against the Omi docs, not against live traffic.
+* **Hardware status.** The original design was used daily with a real Omi pendant (firmware 3.0.19) until the device failed. This clean rewrite was not re-run on hardware: it is tested with the simulator and a fake Deepgram backend only, and its payload shapes follow the Omi docs and the author's earlier experience, not new live traffic.
 * **Docker**: the Dockerfile and `docker-compose.yml` were built and started with Docker Compose v5.1.4, with fake tokens, and exercised with the simulator (health check, webhook round trip, read API; the audio path is covered by the [omi-selfhost-stack](https://github.com/ziomik/omi-selfhost-stack) end-to-end test). They have not been run with a real Deepgram key or a physical Omi device. Reports welcome.
 * **Chunked, not live**: transcripts arrive after each chunk (default two minutes) is transcribed; there are no partial results while someone is speaking.
 * **Speaker labels** come from Deepgram diarization (`SPEAKER_00`, `SPEAKER_01`, …). Quality on single-microphone wearable audio is limited and speakers are not identified by name; `is_user` is not set.

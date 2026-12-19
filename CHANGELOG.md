@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 – unreleased
+## 0.2.0 – 2026-12-19
 Additive read-API changes for incremental sync by other tools; nothing existing changes meaning and defaults are unchanged.
 - `GET /healthz` also returns `api_version` (integer contract version, currently 1).
 - `GET /api/conversations`: new optional `updated_since` (epoch or ISO 8601, exclusive; must be finite and non-negative), `order=updated_asc` (sort by last write; always includes `received_at`) and `include=transcript,received_at`. With `include=transcript`, `limit` is at most 100.

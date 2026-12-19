@@ -136,24 +136,54 @@ class Database:
             return _decode(await cur.fetchone())
 
     async def list_conversations(
-        self, *, uid: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0
+        self,
+        *,
+        uid: str | None = None,
+        q: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        updated_since: float | None = None,
+        order: str = "newest",
+        with_transcript: bool = False,
+        with_received_at: bool = False,
     ) -> list[dict[str, Any]]:
+        """List conversations.
+
+        ``order="newest"`` (default) sorts by start time, newest first.
+        ``order="updated_asc"`` sorts by last write (``received_at``) ascending, which is
+        what a client needs to sync incrementally; it always includes ``received_at``.
+        ``updated_since`` keeps only rows written strictly after that epoch time.
+        """
         where, args = [], []
         if uid:
             where.append("uid=?")
             args.append(uid)
+        if updated_since is not None:
+            where.append("received_at > ?")
+            args.append(updated_since)
         if q:
             where.append("(title LIKE ? OR overview LIKE ? OR transcript_text LIKE ?)")
             like = f"%{q}%"
             args += [like, like, like]
         clause = f"WHERE {' AND '.join(where)}" if where else ""
+        updated_asc = order == "updated_asc"
+        columns = (
+            "id, uid, title, overview, emoji, category, started_at, finished_at, "
+            "duration_seconds, source"
+        )
+        if with_transcript:
+            columns += ", transcript_text"
+        if with_received_at or updated_asc:
+            columns += ", received_at"
+        order_by = (
+            "received_at ASC, id ASC"
+            if updated_asc
+            else "COALESCE(started_at, '') DESC, received_at DESC"
+        )
         async with self.connect() as db:
             cur = await db.execute(
-                f"""SELECT id, uid, title, overview, emoji, category, started_at, finished_at,
-                           duration_seconds, source
-                    FROM conversations {clause}
-                    ORDER BY COALESCE(started_at, '') DESC, received_at DESC
-                    LIMIT ? OFFSET ?""",
+                f"SELECT {columns} FROM conversations {clause} "
+                f"ORDER BY {order_by} LIMIT ? OFFSET ?",
                 (*args, limit, offset),
             )
             return [dict(r) for r in await cur.fetchall()]

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 
-from . import __version__
+from . import API_VERSION, __version__
 from .auth import check_startup_config, require_auth, resolve_uid
 from .config import Settings, get_settings
 from .db import Database
@@ -25,6 +26,25 @@ from .sessions import flusher_loop
 log = logging.getLogger(__name__)
 
 Uid = Annotated[str | None, Depends(require_auth)]
+
+
+def _parse_since(value: str | None) -> float | None:
+    """``updated_since`` accepts epoch seconds or an ISO 8601 timestamp (naive = UTC)."""
+    if value is None or not value.strip():
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        pass
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(
+            status_code=422, detail="updated_since must be epoch seconds or ISO 8601"
+        ) from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -60,8 +80,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ── health (no auth, no data) ────────────────────────────────────────────
 
     @app.get("/healthz")
-    async def healthz() -> dict[str, str]:
-        return {"status": "ok", "version": __version__}
+    async def healthz() -> dict[str, Any]:
+        return {"status": "ok", "version": __version__, "api_version": API_VERSION}
 
     # ── Omi webhooks ─────────────────────────────────────────────────────────
     # Each webhook has a GET twin that answers 200 so you can check the URL
@@ -153,8 +173,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         q: str | None = None,
         limit: int = Query(default=50, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
+        updated_since: str | None = Query(
+            default=None, description="Only rows written after this epoch time or ISO timestamp"
+        ),
+        order: str = Query(default="newest", pattern="^(newest|updated_asc)$"),
+        include: str = Query(default="", description="Comma list: transcript, received_at"),
     ) -> list[dict[str, Any]]:
-        return await db.list_conversations(uid=uid, q=q, limit=limit, offset=offset)
+        since = _parse_since(updated_since)
+        wanted = {part.strip() for part in include.split(",") if part.strip()}
+        unknown = wanted - {"transcript", "received_at"}
+        if unknown:
+            raise HTTPException(
+                status_code=422, detail=f"Unknown include value(s): {', '.join(sorted(unknown))}"
+            )
+        return await db.list_conversations(
+            uid=uid, q=q, limit=limit, offset=offset, updated_since=since, order=order,
+            with_transcript="transcript" in wanted, with_received_at="received_at" in wanted,
+        )
 
     @app.get("/api/conversations/{conv_id}")
     async def get_conversation(conv_id: str, _uid_hint: Uid) -> dict[str, Any]:

@@ -12,7 +12,23 @@
 1. **Webhook receiver** – accepts Omi's *conversation*, *daily summary* and *real-time transcript* webhooks, stores them in a local SQLite database, and exposes a tiny authenticated JSON API (list, search, fetch).
 2. **Custom STT server** – a WebSocket speech-to-text endpoint for Omi's *Custom transcription* mode. It receives the raw audio stream, transcribes it with [Deepgram](https://deepgram.com) (language and model are configurable), answers Omi with transcript segments and can forward them to the receiver, so what you say ends up in *your* database.
 
-Why? Because your life's audio deserves an exit door: your own copy of the data, in a format you control, searchable with `sqlite3`, `curl` or whatever you build on top. It also works as a starter kit for anyone writing their own Omi integration: the code is small, commented and tested.
+## What it gives the Omi community
+
+* **Your own copy of your data.** Every conversation, summary and transcript lands in a SQLite file you own: searchable with `sqlite3`, `curl` or your own scripts, easy to back up, easy to feed into other tools.
+* **Bring-your-own transcription.** Omi supports a *Custom* transcription provider. This project is a working, documented server for it: pick your language and Deepgram model, keep the transcripts yourself.
+* **A readable starting point for integrations.** Webhook payloads, the custom-STT protocol, session handling and a simulator, all in about a thousand lines of commented Python with tests. Fork it and build your own.
+* **Small footprint.** SQLite plus two Python processes; `pip install` or Docker. Tested on Linux x86-64.
+
+### A quick taste
+
+```bash
+pip install -e . && cp .env.example .env            # edit .env: API_TOKEN (+ DEEPGRAM_API_KEY, FORWARD_WEBHOOK_TOKEN for STT)
+omi-bridge-api &  omi-bridge-stt &                  # webhook API on :8000, custom STT on :8767
+export API_TOKEN=<same value as in .env>
+curl -H "Authorization: Bearer $API_TOKEN" "http://127.0.0.1:8000/api/conversations?q=timeline"
+```
+
+Then point the Omi app's webhook and *Custom* transcription fields at your server ([details below](#connecting-the-real-omi-app)). No pendant at hand? The [simulator](#quickstart-about-5-minutes-no-pendant-no-api-key) lets you try everything first.
 
 > **Status: early (v0.1).** Everything here is covered by automated tests and an end-to-end run against the bundled **Omi simulator**. It has **not yet been verified with a physical Omi device or the live Omi app** – see [Known limitations](#known-limitations). Issues and field reports are very welcome.
 
@@ -85,6 +101,33 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8000/api/conversations?
 ```
 
 You should see the sample conversation plus conversations built from the real-time segments and the audio stream. (By default a real-time session is stored after 120 seconds of quiet; the demo shortens that.)
+
+### What you should see
+
+Output of the simulator against a local instance (simulated data only, no real audio or people):
+
+```text
+$ omi-bridge-sim webhooks --token $TOKEN
+POST conversation   -> 200 {"status":"ok","id":"9333c900-34d8-4b26-a428-6ede910c6839"}
+POST daily-summary  -> 200 {"status":"ok","id":"f8f90ad1-20ec-4ad9-b279-df7b2661f7b2"}
+POST transcript     -> 200 {"status":"ok","accepted":2,"session_id":"sim-session"}
+
+$ omi-bridge-sim stt --seconds 3
+sent 96000 bytes, waiting for segments...
+<- {"segments": [{"text": "This is a simulated transcript.", "speaker": "SPEAKER_00", "start": 0.5, "end": 3.0}, {"text": "Here is a reply from another speaker.", "speaker": "SPEAKER_01", "start": 3.5, "end": 6.0}]}
+<- {"segments": [{"text": "This is a simulated transcript.", "speaker": "SPEAKER_00", "start": 2.5, "end": 5.0}, {"text": "Here is a reply from another speaker.", "speaker": "SPEAKER_01", "start": 5.5, "end": 8.0}]}
+```
+
+(The transcript text comes from the bundled fake Deepgram backend; with a real key you get your audio's words.) A few seconds later, the stored conversations:
+
+```text
+$ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/conversations
+2026-12-19T19:09:43  realtime-session  (untitled)      <- built from the audio stream
+2026-12-19T19:09:41  realtime-session  (untitled)      <- built from real-time webhook segments
+2026-12-19T19:05:41  omi-webhook       Project timeline
+```
+
+(The listing above is the API's JSON reduced to one line per conversation. Real-time sessions have no title unless you enable the optional [enrichment](#optional-titles-and-summaries-for-your-own-transcripts).)
 
 ### With Docker
 

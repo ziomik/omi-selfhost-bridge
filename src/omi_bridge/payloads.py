@@ -110,8 +110,8 @@ def conversation_from_payload(
     events = structured.get("events") or []
     _check_count(actions, max_segments, "action items")
     _check_count(events, max_segments, "events")
-    started = body.get("started_at") or body.get("created_at")
-    finished = body.get("finished_at")
+    started = _timestamp(body.get("started_at") or body.get("created_at"))
+    finished = _timestamp(body.get("finished_at"))
     return {
         "id": _text(body.get("id") or f"omi-{int(time.time() * 1000)}", MAX_ID_CHARS),
         "uid": uid,
@@ -134,10 +134,18 @@ def conversation_from_payload(
 
 
 def _limit_segment(segment: dict[str, Any], max_field: int) -> dict[str, Any]:
+    """Make ``text`` a string (never dropped for being the wrong type) and cap it."""
     text = segment.get("text")
-    if isinstance(text, str) and len(text) > max_field:
-        return {**segment, "text": text[:max_field]}
-    return segment
+    if text is None or (isinstance(text, str) and len(text) <= max_field):
+        return segment
+    return {**segment, "text": _text(text, max_field)}
+
+
+def _timestamp(value: Any) -> str | None:
+    """Timestamps are stored as given when they are strings; anything else becomes text."""
+    if value is None or value == "":
+        return None
+    return _text(value, 100)
 
 
 def daily_summary_from_payload(
@@ -157,9 +165,9 @@ def daily_summary_from_payload(
         "id": _text(
             data.get("id") or f"daily-{uid or 'anon'}-{date or int(time.time())}", MAX_ID_CHARS
         ),
-        "uid": uid or body.get("uid"),
+        "uid": uid or (_text(body.get("uid"), MAX_ID_CHARS) or None),
         "date": date,
-        "headline": str(data.get("headline") or "")[:300],
+        "headline": _text(data.get("headline"), 300),
         "overview": _text(data.get("overview"), max_field),
         "day_emoji": _text(data.get("day_emoji"), 32),
         "stats": stats,

@@ -182,7 +182,7 @@ Conversations that Omi itself creates arrive with a title and overview. Conversa
 
 ## Read API
 
-All endpoints need the token (`?token=` or `Authorization: Bearer`).
+All endpoints need the token: `?token=`, `Authorization: Bearer <token>`, or the `X-API-Token: <token>` header. Prefer a header for your own scripts; the query form exists because Omi's webhook fields are URL-only.
 
 | Endpoint | Description |
 |---|---|
@@ -205,6 +205,8 @@ The original webhook payload is kept in the database (`raw_payload`) so you can 
 * Authentication is a shared secret compared in constant time; the API **fails closed** (no token → it won't start). `ALLOW_INSECURE_NO_TOKEN=true` exists for local experiments only.
 * The STT server **fails closed** too: without `STT_TOKEN` it refuses to start, because an open WebSocket lets anyone use your Deepgram credit and inject transcripts. `ALLOW_INSECURE_NO_STT_TOKEN=true` is an explicit opt-out for local experiments; it logs a strong warning.
 * The token travels in the URL because Omi's webhook fields are URL-only. Access logging is therefore disabled in `omi-bridge-api`; keep it off in your reverse proxy as well (see the nginx example). Use a long random token and rotate it if it leaks.
+* **Single-tenant by design.** There is one shared token, and whoever holds it can read and write everything. `uid` (and `ALLOWED_UIDS`) labels and filters data from Omi; it is **not** an access-control boundary between users. Run one instance per person.
+* **Conversation IDs are chosen by the sender.** Re-posting an existing `id` replaces that conversation (this is what makes retries idempotent), so a token holder can overwrite any stored conversation. This is intended for a single trusted sender; do not hand the token to anyone you would not trust with your data.
 * The interactive API docs (`/docs`, `/redoc`) and the schema (`/openapi.json`) are disabled; the only unauthenticated route is `/healthz`.
 * Request size is limited: bodies above ~5 MB get HTTP 413, and there are caps on segments per request, text field length, and open real-time sessions (see `MAX_*` in `.env.example`). Your reverse proxy should enforce a limit too (the nginx example does).
 * Data at rest is **not encrypted**. Protect the SQLite file with disk encryption and file permissions.

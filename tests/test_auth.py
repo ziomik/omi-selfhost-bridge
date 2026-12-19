@@ -91,3 +91,18 @@ async def test_auth_uses_the_settings_passed_to_create_app_not_the_environment(
     finally:
         config.get_settings.cache_clear()
     assert (ok.status_code, env.status_code) == (200, 401)
+
+
+async def test_x_api_token_header_is_accepted(client):
+    ok = await client.get("/api/conversations", headers={"X-API-Token": TOKEN})
+    bad = await client.get("/api/conversations", headers={"X-API-Token": "nope"})
+    assert (ok.status_code, bad.status_code) == (200, 401)
+
+
+async def test_conversation_id_chosen_by_sender_overwrites(client):
+    # Documented behaviour (README "Security and privacy"): same id = replace.
+    for title in ("first", "second"):
+        await client.post("/omi/conversation", headers=AUTH,
+                          json={"id": "same", "structured": {"title": title}})
+    listing = (await client.get("/api/conversations", headers=AUTH)).json()
+    assert [(c["id"], c["title"]) for c in listing] == [("same", "second")]

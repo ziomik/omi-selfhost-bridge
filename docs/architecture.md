@@ -48,3 +48,9 @@ SQLite in WAL mode, three tables: `conversations`, `daily_summaries`, `realtime_
 * **No audio is stored.** Audio exists in memory only while a chunk is being transcribed.
 * **Raw PCM straight to Deepgram** (`encoding=linear16`), so no ffmpeg or WAV container is needed.
 * **Parsing is tolerant** because a sender that gets errors may retry or disable a webhook.
+
+## Trust model
+
+* One shared token (`API_TOKEN`) guards the webhooks and the read API; it is accepted as `?token=`, `Authorization: Bearer` or `X-API-Token`.
+* The bridge is single-tenant: `uid` labels and filters data, it does not separate users.
+* Conversation IDs come from the sender and are upserted, so re-sending an ID overwrites the stored conversation.

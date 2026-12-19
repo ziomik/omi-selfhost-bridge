@@ -16,7 +16,7 @@
 
 * **Your own copy of your data.** Every conversation, summary and transcript lands in a SQLite file you own: searchable with `sqlite3`, `curl` or your own scripts, easy to back up, easy to feed into other tools.
 * **Bring-your-own transcription.** Omi supports a *Custom* transcription provider. This project is a working, documented server for it: pick your language and Deepgram model, keep the transcripts yourself.
-* **A readable starting point for integrations.** Webhook payloads, the custom-STT protocol, session handling and a simulator, all in under 1,500 lines of commented Python with tests. Fork it and build your own.
+* **A readable starting point for integrations.** Webhook payloads, the custom-STT protocol, session handling and a simulator, all in about 1,700 lines of commented Python in `src/`, plus tests. Fork it and build your own.
 * **Small footprint.** SQLite plus two Python processes; `pip install` or Docker. Tested on Linux x86-64.
 
 ### A quick taste
@@ -30,7 +30,7 @@ curl -H "Authorization: Bearer $API_TOKEN" "http://127.0.0.1:8000/api/conversati
 
 Then point the Omi app's webhook and *Custom* transcription fields at your server ([details below](#connecting-the-real-omi-app)). No pendant at hand? The [simulator](#quickstart-about-5-minutes-no-pendant-no-api-key) lets you try everything first.
 
-> **Status: early (v0.1).** Everything here is covered by automated tests and an end-to-end run against the bundled **Omi simulator**. It has **not yet been verified with a physical Omi device or the live Omi app** – see [Known limitations](#known-limitations). Issues and field reports are very welcome.
+> **Status: early (v0.1).** The Python code (webhooks, STT server, sessions, simulator) is covered by automated tests and an end-to-end run against the bundled **Omi simulator**; the Dockerfile, `docker-compose.yml`, nginx example and CI workflow are **not** tested. It has **not yet been verified with a physical Omi device or the live Omi app** – see [Known limitations](#known-limitations). Issues and field reports are very welcome.
 
 ## Architecture
 
@@ -216,6 +216,7 @@ The original webhook payload is kept in the database (`raw_payload`) so you can 
 ## Known limitations
 
 * **Not verified with real hardware yet.** Tested with the simulator and a fake Deepgram backend only. Payload shapes were checked against the Omi docs, not against live traffic.
+* **`docker compose up` has not been run** by the author: the Dockerfile and compose file are written to the documented behaviour but unverified. Reports welcome.
 * **Chunked, not live**: transcripts arrive after each chunk (default two minutes) is transcribed; there are no partial results while someone is speaking.
 * **Speaker labels** come from Deepgram diarization (`SPEAKER_00`, `SPEAKER_01`, …). Quality on single-microphone wearable audio is limited and speakers are not identified by name; `is_user` is not set.
 * Single-user oriented; no built-in UI, no retention/auto-delete policy, SQLite only.

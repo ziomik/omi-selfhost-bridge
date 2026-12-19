@@ -131,3 +131,81 @@ async def test_enrichment_failure_still_stores_transcript(client, app, settings,
     [conv_id] = await flush_stale_sessions(app.state.db, settings)
     conv = (await client.get(f"/api/conversations/{conv_id}", headers=AUTH)).json()
     assert conv["title"] == "" and "dentist" in conv["transcript_text"]
+
+
+# ── request limits ───────────────────────────────────────────────────────────
+
+
+async def test_oversized_body_is_413_by_content_length(client):
+    big = b'{"id":"x","pad":"' + b"a" * 6_000_000 + b'"}'
+    r = await client.post("/omi/conversation", headers=AUTH, content=big)
+    assert r.status_code == 413
+    assert (await client.get("/api/conversations", headers=AUTH)).json() == []
+
+
+async def test_oversized_chunked_body_is_413(client):
+    async def chunks():
+        for _ in range(6):
+            yield b"a" * 1_000_000  # no Content-Length: counted while streaming
+
+    r = await client.post("/omi/conversation", headers=AUTH, content=chunks())
+    assert r.status_code == 413
+
+
+async def test_body_just_under_the_limit_is_accepted(client):
+    pad = "a" * 1_000_000
+    r = await client.post("/omi/conversation", headers=AUTH, json={"id": "ok", "pad": pad})
+    assert r.status_code == 200
+
+
+async def test_too_many_segments_is_413(client, settings):
+    segs = [{"text": "hi there", "start": i} for i in range(settings.max_segments + 1)]
+    r = await client.post("/omi/transcript", headers=AUTH, json=segs)
+    assert r.status_code == 413
+    r = await client.post(
+        "/omi/conversation", headers=AUTH, json={"id": "big", "transcript_segments": segs}
+    )
+    assert r.status_code == 413
+
+
+async def test_long_fields_are_truncated(client, settings):
+    long = "x" * (settings.max_field_chars + 500)
+    body = {"id": "long", "structured": {"title": long, "overview": long},
+            "transcript_segments": [{"text": long}]}
+    assert (await client.post("/omi/conversation", headers=AUTH, json=body)).status_code == 200
+    conv = (await client.get("/api/conversations/long", headers=AUTH)).json()
+    assert len(conv["title"]) == settings.max_field_chars
+    assert len(conv["overview"]) == settings.max_field_chars
+    assert len(conv["transcript_segments"][0]["text"]) == settings.max_field_chars
+
+
+async def test_realtime_session_count_is_capped(client, settings):
+    segs = [{"text": "hello world", "start": 0}]
+    for i in range(settings.max_realtime_sessions):
+        r = await client.post("/omi/transcript", headers=AUTH, json=segs,
+                              params={"session_id": f"s{i}"})
+        assert r.status_code == 200
+    r = await client.post("/omi/transcript", headers=AUTH, json=segs,
+                          params={"session_id": "one-too-many"})
+    assert r.status_code == 429
+    # an already-open session keeps working
+    r = await client.post("/omi/transcript", headers=AUTH, json=segs,
+                          params={"session_id": "s0"})
+    assert r.status_code == 200
+
+
+async def test_realtime_session_buffer_is_capped(client, settings):
+    segs = [{"text": "hello world", "start": 0}] * 1000
+    for _ in range(settings.max_session_segments // 1000):
+        r = await client.post("/omi/transcript", headers=AUTH, json=segs,
+                              params={"session_id": "busy"})
+        assert r.status_code == 200
+    r = await client.post("/omi/transcript", headers=AUTH, json=segs,
+                          params={"session_id": "busy"})
+    assert r.status_code == 429
+
+
+async def test_overlong_session_id_is_422(client):
+    r = await client.post("/omi/transcript", headers=AUTH, json=[{"text": "hello world"}],
+                          params={"session_id": "s" * 500})
+    assert r.status_code == 422

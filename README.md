@@ -173,6 +173,7 @@ Everything is configured through environment variables or a `.env` file; [`.env.
 | `FORWARD_WEBHOOK_URL` | – | Where the STT server sends finished segments (usually the API's `/omi/transcript`) |
 | `STT_TOKEN` | *(required for the STT server)* | Required `?token=` on the WebSocket. The STT server refuses to start without it. |
 | `ALLOW_INSECURE_NO_STT_TOKEN` | `false` | Local experiments only: lets any client connect to the STT server (and spend your Deepgram credit). Logs a strong warning at startup. |
+| `MAX_BODY_BYTES` | `5000000` | Larger request bodies get HTTP 413. Related caps (`MAX_SEGMENTS`, `MAX_FIELD_CHARS`, `MAX_REALTIME_SESSIONS`, `MAX_SESSION_SEGMENTS`) are in `.env.example`. |
 | `ENRICHMENT_*` | off | Optional title/summary generation, see below |
 
 ### Optional: titles and summaries for your own transcripts
@@ -204,6 +205,7 @@ The original webhook payload is kept in the database (`raw_payload`) so you can 
 * Authentication is a shared secret compared in constant time; the API **fails closed** (no token → it won't start). `ALLOW_INSECURE_NO_TOKEN=true` exists for local experiments only.
 * The STT server **fails closed** too: without `STT_TOKEN` it refuses to start, because an open WebSocket lets anyone use your Deepgram credit and inject transcripts. `ALLOW_INSECURE_NO_STT_TOKEN=true` is an explicit opt-out for local experiments; it logs a strong warning.
 * The token travels in the URL because Omi's webhook fields are URL-only. Access logging is therefore disabled in `omi-bridge-api`; keep it off in your reverse proxy as well (see the nginx example). Use a long random token and rotate it if it leaks.
+* Request size is limited: bodies above ~5 MB get HTTP 413, and there are caps on segments per request, text field length, and open real-time sessions (see `MAX_*` in `.env.example`). Your reverse proxy should enforce a limit too (the nginx example does).
 * Data at rest is **not encrypted**. Protect the SQLite file with disk encryption and file permissions.
 * Audio is sent to **Deepgram** for transcription (and transcript text to your LLM endpoint if you enable enrichment). Read their terms.
 * You are storing other people's speech. Recording-consent laws differ by country; you are responsible for complying with them.

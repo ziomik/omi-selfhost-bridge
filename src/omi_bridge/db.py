@@ -207,6 +207,17 @@ class Database:
             )
             await db.commit()
 
+    async def session_load(self, session_id: str) -> tuple[int, int]:
+        """Return (open sessions, buffered segments in ``session_id``)."""
+        async with self.connect() as db:
+            cur = await db.execute(
+                "SELECT COUNT(DISTINCT session_id), "
+                "COALESCE(SUM(session_id = ?), 0) FROM realtime_segments",
+                (session_id,),
+            )
+            row = await cur.fetchone()
+        return int(row[0]), int(row[1])
+
     async def stale_session_ids(self, older_than_seconds: float) -> list[str]:
         cutoff = time.time() - older_than_seconds
         async with self.connect() as db:

@@ -12,7 +12,10 @@ from . import __version__
 from .auth import check_startup_config, require_auth, resolve_uid
 from .config import Settings, get_settings
 from .db import Database
+from .limits import BodyLimitMiddleware
 from .payloads import (
+    MAX_ID_CHARS,
+    PayloadTooLarge,
     conversation_from_payload,
     daily_summary_from_payload,
     segments_from_payload,
@@ -41,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             task.cancel()
 
     app = FastAPI(title="omi-selfhost-bridge", version=__version__, lifespan=lifespan)
+    app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
     app.state.db = db
     app.state.settings = settings
 
@@ -80,7 +84,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not isinstance(body, dict):
             raise HTTPException(status_code=422, detail="Expected a JSON object")
         uid = resolve_uid(request, uid_hint)
-        conv = conversation_from_payload(body, uid)
+        try:
+            conv = conversation_from_payload(
+                body, uid, max_segments=settings.max_segments, max_field=settings.max_field_chars
+            )
+        except PayloadTooLarge as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from None
         background.add_task(db.upsert_conversation, conv)
         return {"status": "ok", "id": conv["id"]}
 
@@ -92,7 +101,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not isinstance(body, dict):
             raise HTTPException(status_code=422, detail="Expected a JSON object")
         uid = resolve_uid(request, uid_hint)
-        summary = daily_summary_from_payload(body, uid)
+        summary = daily_summary_from_payload(body, uid, max_field=settings.max_field_chars)
         background.add_task(db.upsert_daily_summary, summary)
         return {"status": "ok", "id": summary["id"]}
 
@@ -106,11 +115,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Real-time transcript segments; buffered until the session goes quiet."""
         body = await _json_body(request)
         uid = resolve_uid(request, uid_hint)
-        segments = segments_from_payload(body)
+        try:
+            segments = segments_from_payload(
+                body, max_segments=settings.max_segments, max_field=settings.max_field_chars
+            )
+        except PayloadTooLarge as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from None
         if not segments:
             return {"status": "ok", "accepted": 0}
         sid = session_id or (body.get("session_id") if isinstance(body, dict) else None)
         sid = str(sid or f"{uid or 'anon'}-default")
+        if len(sid) > MAX_ID_CHARS:
+            raise HTTPException(status_code=422, detail="session_id too long")
+        open_sessions, buffered = await db.session_load(sid)
+        if buffered == 0 and open_sessions >= settings.max_realtime_sessions:
+            raise HTTPException(status_code=429, detail="Too many open real-time sessions")
+        if buffered + len(segments) > settings.max_session_segments:
+            raise HTTPException(status_code=429, detail="Real-time session buffer is full")
         background.add_task(db.add_realtime_segments, sid, uid, segments)
         return {"status": "ok", "accepted": len(segments), "session_id": sid}
 

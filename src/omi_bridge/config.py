@@ -21,6 +21,13 @@ class Settings(BaseSettings):
     session_silence_timeout: float = 120.0
     session_flush_interval: float = 15.0
 
+    # --- request limits (the API stores whatever it accepts) ---
+    max_body_bytes: int = 5_000_000
+    max_segments: int = 5_000  # per request; also the cap on events/action items
+    max_field_chars: int = 20_000  # text fields longer than this are truncated
+    max_realtime_sessions: int = 100  # open (not yet flushed) real-time sessions
+    max_session_segments: int = 20_000  # buffered segments per real-time session
+
     # --- optional LLM enrichment ---
     enrichment_base_url: str = ""
     enrichment_api_key: str = ""

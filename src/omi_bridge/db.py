@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS conversations (
 );
 CREATE INDEX IF NOT EXISTS idx_conversations_started ON conversations(started_at);
 CREATE INDEX IF NOT EXISTS idx_conversations_uid ON conversations(uid);
+-- cursor for incremental sync and the MAX(received_at) used on every write
+CREATE INDEX IF NOT EXISTS idx_conversations_received ON conversations(received_at);
 
 CREATE TABLE IF NOT EXISTS daily_summaries (
     id          TEXT PRIMARY KEY,
@@ -73,6 +75,29 @@ def _decode(row: aiosqlite.Row | None, *, drop_raw: bool = True) -> dict[str, An
     return data
 
 
+async def _make_received_at_unique(db: aiosqlite.Connection) -> None:
+    """One-time repair for rows written before 0.2.0, which could share a timestamp.
+
+    Incremental sync relies on ``received_at`` being strictly increasing per write
+    (see ``upsert_conversation``). Ties are nudged apart, keeping their order.
+    """
+    cur = await db.execute(
+        "SELECT 1 FROM conversations GROUP BY received_at HAVING COUNT(*) > 1 LIMIT 1"
+    )
+    if await cur.fetchone() is None:
+        return
+    cur = await db.execute("SELECT id, received_at FROM conversations ORDER BY received_at, rowid")
+    previous = None
+    for row in await cur.fetchall():
+        value = row["received_at"]
+        if previous is not None and value <= previous:
+            value = previous + 0.00001
+            await db.execute(
+                "UPDATE conversations SET received_at=? WHERE id=?", (value, row["id"])
+            )
+        previous = value
+
+
 class Database:
     def __init__(self, path: str) -> None:
         self.path = path
@@ -83,6 +108,7 @@ class Database:
         async with self.connect() as db:
             await db.execute("PRAGMA journal_mode=WAL")
             await db.executescript(SCHEMA)
+            await _make_received_at_unique(db)
             await db.commit()
 
     @asynccontextmanager
@@ -96,6 +122,11 @@ class Database:
     async def upsert_conversation(
         self, conv: dict[str, Any], *, db: aiosqlite.Connection | None = None
     ) -> None:
+        # ``received_at`` is the sync cursor for other tools, so it must grow with
+        # every write in commit order. It is therefore computed *inside* the write
+        # statement (SQLite serialises writers): never earlier than "now", and
+        # always strictly greater than any value already stored, so there are no
+        # ties and a slow writer cannot land behind a cursor that already moved on.
         sql = """
             INSERT INTO conversations (id, uid, title, overview, emoji, category,
                 started_at, finished_at, duration_seconds, transcript_text,
@@ -103,7 +134,9 @@ class Database:
                 received_at)
             VALUES (:id, :uid, :title, :overview, :emoji, :category, :started_at,
                 :finished_at, :duration_seconds, :transcript_text, :transcript_segments,
-                :action_items, :events, :source, :raw_payload, :received_at)
+                :action_items, :events, :source, :raw_payload,
+                MAX(:received_at,
+                    COALESCE((SELECT MAX(received_at) FROM conversations), 0) + 0.00001))
             ON CONFLICT(id) DO UPDATE SET
                 uid=excluded.uid, title=excluded.title, overview=excluded.overview,
                 emoji=excluded.emoji, category=excluded.category,
@@ -136,24 +169,54 @@ class Database:
             return _decode(await cur.fetchone())
 
     async def list_conversations(
-        self, *, uid: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0
+        self,
+        *,
+        uid: str | None = None,
+        q: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        updated_since: float | None = None,
+        order: str = "newest",
+        with_transcript: bool = False,
+        with_received_at: bool = False,
     ) -> list[dict[str, Any]]:
+        """List conversations.
+
+        ``order="newest"`` (default) sorts by start time, newest first.
+        ``order="updated_asc"`` sorts by last write (``received_at``) ascending, which is
+        what a client needs to sync incrementally; it always includes ``received_at``.
+        ``updated_since`` keeps only rows written strictly after that epoch time.
+        """
         where, args = [], []
         if uid:
             where.append("uid=?")
             args.append(uid)
+        if updated_since is not None:
+            where.append("received_at > ?")
+            args.append(updated_since)
         if q:
             where.append("(title LIKE ? OR overview LIKE ? OR transcript_text LIKE ?)")
             like = f"%{q}%"
             args += [like, like, like]
         clause = f"WHERE {' AND '.join(where)}" if where else ""
+        updated_asc = order == "updated_asc"
+        columns = (
+            "id, uid, title, overview, emoji, category, started_at, finished_at, "
+            "duration_seconds, source"
+        )
+        if with_transcript:
+            columns += ", transcript_text"
+        if with_received_at or updated_asc:
+            columns += ", received_at"
+        order_by = (
+            "received_at ASC, id ASC"
+            if updated_asc
+            else "COALESCE(started_at, '') DESC, received_at DESC"
+        )
         async with self.connect() as db:
             cur = await db.execute(
-                f"""SELECT id, uid, title, overview, emoji, category, started_at, finished_at,
-                           duration_seconds, source
-                    FROM conversations {clause}
-                    ORDER BY COALESCE(started_at, '') DESC, received_at DESC
-                    LIMIT ? OFFSET ?""",
+                f"SELECT {columns} FROM conversations {clause} "
+                f"ORDER BY {order_by} LIMIT ? OFFSET ?",
                 (*args, limit, offset),
             )
             return [dict(r) for r in await cur.fetchall()]

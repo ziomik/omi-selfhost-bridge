@@ -30,7 +30,7 @@ curl -H "Authorization: Bearer $API_TOKEN" "http://127.0.0.1:8000/api/conversati
 
 Then point the Omi app's webhook and *Custom* transcription fields at your server ([details below](#connecting-the-real-omi-app)). No pendant at hand? The [simulator](#quickstart-about-5-minutes-no-pendant-no-api-key) lets you try everything first.
 
-> **Status: early (v0.1).** The Python code (webhooks, STT server, sessions, simulator) is covered by automated tests and an end-to-end run against the bundled **Omi simulator**; the Dockerfile, `docker-compose.yml`, nginx example and CI workflow are **not** tested. It has **not yet been verified with a physical Omi device or the live Omi app** – see [Known limitations](#known-limitations). Issues and field reports are very welcome.
+> **Status: early (v0.2).** The Python code (webhooks, STT server, sessions, simulator) is covered by automated tests and an end-to-end run against the bundled **Omi simulator**. The Dockerfile and `docker-compose.yml` were built and run with fake tokens and the simulator (Docker Compose v5.1.4); the nginx example and the GitHub CI workflow have **not** been tested. It has **not yet been verified with a physical Omi device or the live Omi app** – see [Known limitations](#known-limitations). Issues and field reports are very welcome.
 
 ## Architecture
 
@@ -69,9 +69,9 @@ pip install -e ".[dev]"
 
 cp .env.example .env
 # put a random secret in API_TOKEN and another one in STT_TOKEN (both are required):
-python -c "import secrets; print(secrets.token_urlsafe(32))"   # run twice, paste into .env
+python -c "import secrets; print(secrets.token_hex(32))"   # run twice, paste into .env
 
-pytest -q                       # 52 tests, a few seconds
+pytest -q                       # 67 tests, a few seconds
 ```
 
 Run the stack and exercise it with the simulator. Open three terminals (virtualenv active in each, in the project directory so `.env` is picked up):
@@ -141,6 +141,10 @@ curl http://127.0.0.1:8000/healthz
 
 The compose file sets the container-side paths and hosts for you. If you run the image with plain `docker run --env-file .env`, also pass `-e DATABASE_PATH=/data/omi_bridge.db -v omi-data:/data -e API_HOST=0.0.0.0`.
 
+## Part of a small family
+
+This project only receives and stores. [omi-alterego](https://github.com/ziomik/omi-alterego) is an optional layer that reads this API to add tags, summaries, memory and more, and [omi-selfhost-stack](https://github.com/ziomik/omi-selfhost-stack) runs both with one `docker compose`. Compatibility: bridge 0.2.x (`api_version` 1) works with omi-alterego 0.1.x and omi-selfhost-stack 0.1.x.
+
 ## Connecting the real Omi app
 
 Omi needs HTTPS/WSS endpoints reachable from your phone. Put a TLS reverse proxy in front (example: [`docs/nginx.example.conf`](docs/nginx.example.conf)), then in the Omi app enable **Settings → Developer Mode → Developer Settings** and fill in:
@@ -188,10 +192,13 @@ All endpoints need the token: `?token=`, `Authorization: Bearer <token>`, or the
 
 | Endpoint | Description |
 |---|---|
-| `GET /api/conversations?q=&uid=&limit=&offset=` | List/search, newest first |
+| `GET /api/conversations?q=&uid=&limit=&offset=` | List/search, newest first (metadata only) |
+| `GET /api/conversations?order=updated_asc&updated_since=<epoch or ISO>&include=transcript,received_at` | Incremental sync for other tools: oldest write first, only rows written after the cursor; `include` adds `transcript_text` and/or `received_at` |
 | `GET /api/conversations/{id}` | One conversation with transcript segments and action items |
 | `GET /api/daily-summaries?uid=&limit=` | Daily summaries |
-| `GET /healthz` | Liveness (no auth, no data) |
+| `GET /healthz` | Liveness and versions (`version`, `api_version`); no auth, no data |
+
+**API contract.** `api_version` in `/healthz` is the version of this read API that other projects (such as [omi-alterego](https://github.com/ziomik/omi-alterego)) check for compatibility. It only changes when something existing changes incompatibly; new optional parameters and fields do not bump it. To sync incrementally, call with `order=updated_asc&include=transcript,received_at`, then use the `received_at` of the last row as the next `updated_since` (exclusive; re-sending a conversation updates its `received_at`, so edits are picked up too). From 0.2.0 every write gets a `received_at` that is strictly greater than all earlier ones (assigned inside the database write, so concurrent writers cannot land behind a cursor, and there are no ties); timestamps from older versions that happened to be equal are made distinct on startup. `updated_since` must be a finite, non-negative time; with `include=transcript`, `limit` is at most 100.
 
 The original webhook payload is kept in the database (`raw_payload`) so you can re-process it later; it is not returned by the API.
 
@@ -218,7 +225,7 @@ The original webhook payload is kept in the database (`raw_payload`) so you can 
 ## Known limitations
 
 * **Not verified with real hardware yet.** Tested with the simulator and a fake Deepgram backend only. Payload shapes were checked against the Omi docs, not against live traffic.
-* **`docker compose up` has not been run** by the author: the Dockerfile and compose file are written to the documented behaviour but unverified. Reports welcome.
+* **Docker**: the Dockerfile and `docker-compose.yml` were built and started with Docker Compose v5.1.4, with fake tokens, and exercised with the simulator (health check, webhook round trip, read API; the audio path is covered by the [omi-selfhost-stack](https://github.com/ziomik/omi-selfhost-stack) end-to-end test). They have not been run with a real Deepgram key or a physical Omi device. Reports welcome.
 * **Chunked, not live**: transcripts arrive after each chunk (default two minutes) is transcribed; there are no partial results while someone is speaking.
 * **Speaker labels** come from Deepgram diarization (`SPEAKER_00`, `SPEAKER_01`, …). Quality on single-microphone wearable audio is limited and speakers are not identified by name; `is_user` is not set.
 * Single-user oriented; no built-in UI, no retention/auto-delete policy, SQLite only.

@@ -268,3 +268,17 @@ async def test_limit_is_capped_when_transcripts_are_included(client):
     # without transcripts the old maximum still applies
     assert (await client.get("/api/conversations", headers=AUTH,
                              params={"limit": 500})).status_code == 200
+
+
+async def test_received_at_is_indexed_so_sync_and_writes_stay_cheap(app):
+    async with app.state.db.connect() as conn:
+        cur = await conn.execute(
+            "EXPLAIN QUERY PLAN SELECT MAX(received_at) FROM conversations"
+        )
+        plan = " ".join(str(tuple(r)) for r in await cur.fetchall())
+        cur = await conn.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM conversations WHERE received_at > 1 "
+            "ORDER BY received_at, id LIMIT 10"
+        )
+        plan += " ".join(str(tuple(r)) for r in await cur.fetchall())
+    assert "idx_conversations_received" in plan

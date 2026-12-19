@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS conversations (
 );
 CREATE INDEX IF NOT EXISTS idx_conversations_started ON conversations(started_at);
 CREATE INDEX IF NOT EXISTS idx_conversations_uid ON conversations(uid);
+-- cursor for incremental sync and the MAX(received_at) used on every write
+CREATE INDEX IF NOT EXISTS idx_conversations_received ON conversations(received_at);
 
 CREATE TABLE IF NOT EXISTS daily_summaries (
     id          TEXT PRIMARY KEY,

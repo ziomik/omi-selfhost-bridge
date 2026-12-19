@@ -188,10 +188,13 @@ All endpoints need the token: `?token=`, `Authorization: Bearer <token>`, or the
 
 | Endpoint | Description |
 |---|---|
-| `GET /api/conversations?q=&uid=&limit=&offset=` | List/search, newest first |
+| `GET /api/conversations?q=&uid=&limit=&offset=` | List/search, newest first (metadata only) |
+| `GET /api/conversations?order=updated_asc&updated_since=<epoch or ISO>&include=transcript,received_at` | Incremental sync for other tools: oldest write first, only rows written after the cursor; `include` adds `transcript_text` and/or `received_at` |
 | `GET /api/conversations/{id}` | One conversation with transcript segments and action items |
 | `GET /api/daily-summaries?uid=&limit=` | Daily summaries |
-| `GET /healthz` | Liveness (no auth, no data) |
+| `GET /healthz` | Liveness and versions (`version`, `api_version`); no auth, no data |
+
+**API contract.** `api_version` in `/healthz` is the version of this read API that other projects (such as [omi-alterego](https://github.com/ziomik/omi-alterego)) check for compatibility. It only changes when something existing changes incompatibly; new optional parameters and fields do not bump it. To sync incrementally, call with `order=updated_asc&include=transcript,received_at`, then use the `received_at` of the last row as the next `updated_since` (exclusive; re-sending a conversation updates its `received_at`, so edits are picked up too).
 
 The original webhook payload is kept in the database (`raw_payload`) so you can re-process it later; it is not returned by the API.
 

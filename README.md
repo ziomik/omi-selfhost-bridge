@@ -16,7 +16,7 @@
 
 * **Your own copy of your data.** Every conversation, summary and transcript lands in a SQLite file you own: searchable with `sqlite3`, `curl` or your own scripts, easy to back up, easy to feed into other tools.
 * **Bring-your-own transcription.** Omi supports a *Custom* transcription provider. This project is a working, documented server for it: pick your language and Deepgram model, keep the transcripts yourself.
-* **A readable starting point for integrations.** Webhook payloads, the custom-STT protocol, session handling and a simulator, all in about a thousand lines of commented Python with tests. Fork it and build your own.
+* **A readable starting point for integrations.** Webhook payloads, the custom-STT protocol, session handling and a simulator, all in under 1,500 lines of commented Python with tests. Fork it and build your own.
 * **Small footprint.** SQLite plus two Python processes; `pip install` or Docker. Tested on Linux x86-64.
 
 ### A quick taste

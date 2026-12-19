@@ -1,0 +1,197 @@
+# omi-selfhost-bridge
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
+<!-- TODO(maintainer): add the CI badge once the repository URL is known:
+[![CI](https://github.com/<owner>/<repo>/actions/workflows/ci.yml/badge.svg)](https://github.com/<owner>/<repo>/actions) -->
+
+**Keep your [Omi](https://www.omi.me) conversations on your own server.**
+
+`omi-selfhost-bridge` is a small, self-hosted companion for the Omi wearable. It does two things:
+
+1. **Webhook receiver** – accepts Omi's *conversation*, *daily summary* and *real-time transcript* webhooks, stores them in a local SQLite database, and exposes a tiny authenticated JSON API (list, search, fetch).
+2. **Custom STT server** – a WebSocket speech-to-text endpoint for Omi's *Custom transcription* mode. It receives the raw audio stream, transcribes it with [Deepgram](https://deepgram.com) (language and model are configurable), answers Omi with transcript segments and can forward them to the receiver, so what you say ends up in *your* database.
+
+Why? Because your life's audio deserves an exit door: your own copy of the data, in a format you control, searchable with `sqlite3`, `curl` or whatever you build on top. It also works as a starter kit for anyone writing their own Omi integration: the code is small, commented and tested.
+
+> **Status: early (v0.1).** Everything here is covered by automated tests and an end-to-end run against the bundled **Omi simulator**. It has **not yet been verified with a physical Omi device or the live Omi app** – see [Known limitations](#known-limitations). Issues and field reports are very welcome.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Omi["Omi pendant + phone app"]
+        P[Pendant] -- BLE --> A[Omi app]
+    end
+    A -- "raw PCM16 audio (WebSocket)" --> S["STT server<br/>omi-bridge-stt"]
+    S -- "audio chunks (HTTPS)" --> D[(Deepgram)]
+    D -- "utterances" --> S
+    S -- "{segments:[...]}" --> A
+    S -- "transcript segments (webhook)" --> W
+    A -- "conversation / daily summary /<br/>real-time transcript webhooks" --> W["Webhook API<br/>omi-bridge-api"]
+    W --> DB[(SQLite)]
+    W -. "optional" .-> L["Your LLM<br/>(OpenAI-compatible)"]
+    U[You / your scripts] -- "GET /api/..." --> W
+```
+
+| Component | Command | Default port | What it does |
+|---|---|---|---|
+| Webhook API | `omi-bridge-api` | 8000 | `POST /omi/conversation`, `/omi/daily-summary`, `/omi/transcript`; read API under `/api/…`; `GET /healthz` |
+| STT server | `omi-bridge-stt` | 8767 | WebSocket endpoint for Omi *Custom* transcription |
+| Simulator | `omi-bridge-sim` | – | Sends Omi-shaped payloads/audio so you can test without a pendant |
+
+Webhook formats and the STT protocol follow the official docs: [Integrations](https://docs.omi.me/doc/developer/apps/Integrations) and [Custom STT](https://docs.omi.me/doc/developer/custom-stt).
+
+## Quickstart (about 5 minutes, no pendant, no API key)
+
+Requires Python 3.10+.
+
+```bash
+git clone <this-repo-url> omi-selfhost-bridge && cd omi-selfhost-bridge
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+
+cp .env.example .env
+# put a random secret in API_TOKEN:
+python -c "import secrets; print(secrets.token_urlsafe(32))"   # paste into .env
+
+pytest -q                       # 27 tests, a few seconds
+```
+
+Run the stack and exercise it with the simulator. Open three terminals (virtualenv active in each, in the project directory so `.env` is picked up):
+
+```bash
+# 1. Deepgram stand-in (port 9999) so no API key is needed
+omi-bridge-sim fake-stt-backend
+
+# 2. Webhook API (short timeouts so you don't wait two minutes for the demo)
+SESSION_SILENCE_TIMEOUT=5 SESSION_FLUSH_INTERVAL=2 omi-bridge-api
+
+# 3. STT server, pointed at the fake backend; use the same value as API_TOKEN
+DEEPGRAM_API_KEY=fake DEEPGRAM_URL=http://127.0.0.1:9999/v1/listen \
+  STT_SEGMENT_SECONDS=2 FORWARD_WEBHOOK_TOKEN=<your API_TOKEN> omi-bridge-stt
+```
+
+Then, in a fourth terminal:
+
+```bash
+TOKEN=<your API_TOKEN>
+omi-bridge-sim webhooks --token $TOKEN     # POSTs a sample conversation, daily summary, real-time segments
+omi-bridge-sim stt --seconds 3             # streams audio, prints the segments the server answers with
+sleep 8                                    # let the real-time sessions go quiet and flush
+
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/conversations
+curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8000/api/conversations?q=simulated"
+```
+
+You should see the sample conversation plus conversations built from the real-time segments and the audio stream. (By default a real-time session is stored after 120 seconds of quiet; the demo shortens that.)
+
+### With Docker
+
+```bash
+cp .env.example .env     # set API_TOKEN, DEEPGRAM_API_KEY, STT_LANGUAGE, FORWARD_WEBHOOK_TOKEN
+docker compose up -d --build
+curl http://127.0.0.1:8000/healthz
+```
+
+The compose file sets the container-side paths and hosts for you. If you run the image with plain `docker run --env-file .env`, also pass `-e DATABASE_PATH=/data/omi_bridge.db -v omi-data:/data -e API_HOST=0.0.0.0`.
+
+## Connecting the real Omi app
+
+Omi needs HTTPS/WSS endpoints reachable from your phone. Put a TLS reverse proxy in front (example: [`docs/nginx.example.conf`](docs/nginx.example.conf)), then in the Omi app enable **Settings → Developer Mode → Developer Settings** and fill in:
+
+| Omi setting | Value |
+|---|---|
+| Memory (conversation) Creation Webhook | `https://bridge.example.com/omi/conversation?token=<API_TOKEN>` |
+| Day Summary Webhook | `https://bridge.example.com/omi/daily-summary?token=<API_TOKEN>` |
+| Real-Time Transcript Webhook *(optional)* | `https://bridge.example.com/omi/transcript?token=<API_TOKEN>` |
+| Transcription → **Custom** | `wss://stt.example.com/?token=<STT_TOKEN>` |
+
+Notes:
+
+* The Omi docs describe the webhook entries and the custom-STT protocol, but **do not specify** the URL scheme or authentication for custom STT. `wss://` plus a `?token=` query parameter is what this project uses and expects; it is our convention, not an Omi requirement.
+* If the URL you enter already has `?token=…`, the sender may append its own `?uid=…` with a second `?`. The API recognises this form (`token=SECRET?uid=abc`) and recovers both values. We observed this behaviour in practice; it is not documented by Omi.
+* You do not have to use both halves. The webhook API works on its own with Omi's cloud transcription; the STT server is only needed if you pick *Custom* transcription.
+* Per the Omi docs, custom transcription applies to audio transcribed *as you record*. Recordings stored on the device and synced later are transcribed by Omi, not by your server.
+
+## Configuration
+
+Everything is configured through environment variables or a `.env` file; [`.env.example`](.env.example) lists every option with comments. The important ones:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `API_TOKEN` | *(required)* | Shared secret for webhooks and the read API. The API refuses to start without it. |
+| `DATABASE_PATH` | `./data/omi_bridge.db` | SQLite file |
+| `ALLOWED_UIDS` | *(any)* | Restrict to specific Omi user IDs |
+| `DEEPGRAM_API_KEY` | – | Needed by the STT server |
+| `DEEPGRAM_MODEL` / `STT_LANGUAGE` | `nova-3` / `en` | Model and language (`it`, `de`, …, or `multi`) |
+| `STT_SEGMENT_SECONDS` | `120` | Audio is transcribed in chunks of this length |
+| `STT_CONVERSATION_GAP_SECONDS` | `90` | A silence this long starts a new conversation |
+| `FORWARD_WEBHOOK_URL` | – | Where the STT server sends finished segments (usually the API's `/omi/transcript`) |
+| `STT_TOKEN` | – | Require `?token=` on the WebSocket |
+| `ENRICHMENT_*` | off | Optional title/summary generation, see below |
+
+### Optional: titles and summaries for your own transcripts
+
+Conversations that Omi itself creates arrive with a title and overview. Conversations assembled from raw real-time transcripts (or from the STT server) don't. If you set `ENRICHMENT_BASE_URL` and `ENRICHMENT_MODEL` to any OpenAI-compatible endpoint (OpenAI, a local Ollama or vLLM server, …) the bridge asks it for a title, overview and action items. It is **off by default**; when on, transcript text is sent to that endpoint, so choose it consciously. Failures never block storage.
+
+## Read API
+
+All endpoints need the token (`?token=` or `Authorization: Bearer`).
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/conversations?q=&uid=&limit=&offset=` | List/search, newest first |
+| `GET /api/conversations/{id}` | One conversation with transcript segments and action items |
+| `GET /api/daily-summaries?uid=&limit=` | Daily summaries |
+| `GET /healthz` | Liveness (no auth, no data) |
+
+The original webhook payload is kept in the database (`raw_payload`) so you can re-process it later; it is not returned by the API.
+
+## How the pieces behave
+
+* **Webhooks answer immediately**; storage happens in a background task. Re-sending the same conversation `id` updates it instead of duplicating.
+* **Real-time sessions**: segments from `/omi/transcript` are buffered in SQLite per `session_id` (restart-safe). After `SESSION_SILENCE_TIMEOUT` seconds with no new segments the session becomes one conversation. Sessions under 10 characters are discarded.
+* **STT chunking**: a pendant session can run for hours, so audio is cut into `STT_SEGMENT_SECONDS` chunks (up to three transcribed in parallel). Each is answered to Omi as `{"segments": [...]}` as soon as it is ready, with timestamps relative to the start of the stream. Chunks that follow each other without a long pause are grouped into the same conversation.
+* **`STT_EARLY_ACK=true`** (experimental) replies with an empty segment list on `CloseStream` and delivers transcripts only through the webhook. It exists because answering a long final chunk can take a while after Omi has finished; the default follows the documented protocol.
+
+## Security and privacy
+
+* Authentication is a shared secret compared in constant time; the API **fails closed** (no token → it won't start). `ALLOW_INSECURE_NO_TOKEN=true` exists for local experiments only.
+* The token travels in the URL because Omi's webhook fields are URL-only. Access logging is therefore disabled in `omi-bridge-api`; keep it off in your reverse proxy as well (see the nginx example). Use a long random token and rotate it if it leaks.
+* Data at rest is **not encrypted**. Protect the SQLite file with disk encryption and file permissions.
+* Audio is sent to **Deepgram** for transcription (and transcript text to your LLM endpoint if you enable enrichment). Read their terms.
+* You are storing other people's speech. Recording-consent laws differ by country; you are responsible for complying with them.
+
+## Known limitations
+
+* **Not verified with real hardware yet.** Tested with the simulator and a fake Deepgram backend only. Payload shapes were checked against the Omi docs, not against live traffic.
+* **Chunked, not live**: transcripts arrive after each chunk (default two minutes) is transcribed; there are no partial results while someone is speaking.
+* **Speaker labels** come from Deepgram diarization (`SPEAKER_00`, `SPEAKER_01`, …). Quality on single-microphone wearable audio is limited and speakers are not identified by name; `is_user` is not set.
+* Single-user oriented; no built-in UI, no retention/auto-delete policy, SQLite only.
+* The *Audio Bytes* webhook is not implemented.
+* Tested on Python 3.12; CI also runs 3.10.
+
+## Roadmap
+
+- [ ] Verification and fixes from real pendant sessions
+- [ ] Live (streaming) Deepgram connection for lower latency
+- [ ] Optional speaker identification from enrolled voice profiles
+- [ ] Retention policy / export (Markdown, JSON)
+- [ ] Minimal web UI for browsing conversations
+- [ ] Audio Bytes webhook
+- [ ] PostgreSQL option
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+ruff check .
+pytest -q
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md). Having trouble? [docs/troubleshooting.md](docs/troubleshooting.md).
+
+## License
+
+[MIT](LICENSE). Not affiliated with or endorsed by Based Hardware / Omi.

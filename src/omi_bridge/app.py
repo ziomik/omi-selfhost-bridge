@@ -1,0 +1,144 @@
+"""FastAPI application: Omi webhook receiver + small read API."""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from typing import Annotated, Any
+
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
+
+from . import __version__
+from .auth import check_startup_config, require_auth, resolve_uid
+from .config import Settings, get_settings
+from .db import Database
+from .payloads import (
+    conversation_from_payload,
+    daily_summary_from_payload,
+    segments_from_payload,
+)
+from .sessions import flusher_loop
+
+log = logging.getLogger(__name__)
+
+Uid = Annotated[str | None, Depends(require_auth)]
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    check_startup_config(settings)
+    db = Database(settings.database_path)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        import asyncio
+
+        await db.init()
+        task = asyncio.create_task(flusher_loop(db, settings))
+        try:
+            yield
+        finally:
+            task.cancel()
+
+    app = FastAPI(title="omi-selfhost-bridge", version=__version__, lifespan=lifespan)
+    app.state.db = db
+    app.state.settings = settings
+
+    # ── health (no auth, no data) ────────────────────────────────────────────
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok", "version": __version__}
+
+    # ── Omi webhooks ─────────────────────────────────────────────────────────
+    # Each webhook has a GET twin that answers 200 so you can check the URL
+    # from a browser or curl. The POST handlers return immediately; storage
+    # happens in a background task so Omi is never kept waiting.
+
+    for name in ("conversation", "daily-summary", "transcript"):
+
+        def _ping(name: str = name):
+            async def ping(_uid_hint: Uid) -> dict[str, Any]:
+                return {"status": "ok", "endpoint": name, "methods": ["POST"]}
+
+            return ping
+
+        app.add_api_route(f"/omi/{name}", _ping(), methods=["GET"])
+
+    async def _json_body(request: Request) -> Any:
+        try:
+            return await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Body must be valid JSON") from None
+
+    @app.post("/omi/conversation")
+    async def omi_conversation(
+        request: Request, background: BackgroundTasks, uid_hint: Uid
+    ) -> dict[str, Any]:
+        """Conversation-created event (also what older Omi docs call "memory created")."""
+        body = await _json_body(request)
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=422, detail="Expected a JSON object")
+        uid = resolve_uid(request, uid_hint)
+        conv = conversation_from_payload(body, uid)
+        background.add_task(db.upsert_conversation, conv)
+        return {"status": "ok", "id": conv["id"]}
+
+    @app.post("/omi/daily-summary")
+    async def omi_daily_summary(
+        request: Request, background: BackgroundTasks, uid_hint: Uid
+    ) -> dict[str, Any]:
+        body = await _json_body(request)
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=422, detail="Expected a JSON object")
+        uid = resolve_uid(request, uid_hint)
+        summary = daily_summary_from_payload(body, uid)
+        background.add_task(db.upsert_daily_summary, summary)
+        return {"status": "ok", "id": summary["id"]}
+
+    @app.post("/omi/transcript")
+    async def omi_transcript(
+        request: Request,
+        background: BackgroundTasks,
+        uid_hint: Uid,
+        session_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """Real-time transcript segments; buffered until the session goes quiet."""
+        body = await _json_body(request)
+        uid = resolve_uid(request, uid_hint)
+        segments = segments_from_payload(body)
+        if not segments:
+            return {"status": "ok", "accepted": 0}
+        sid = session_id or (body.get("session_id") if isinstance(body, dict) else None)
+        sid = str(sid or f"{uid or 'anon'}-default")
+        background.add_task(db.add_realtime_segments, sid, uid, segments)
+        return {"status": "ok", "accepted": len(segments), "session_id": sid}
+
+    # ── read API ─────────────────────────────────────────────────────────────
+
+    @app.get("/api/conversations")
+    async def list_conversations(
+        _uid_hint: Uid,
+        uid: str | None = None,
+        q: str | None = None,
+        limit: int = Query(default=50, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> list[dict[str, Any]]:
+        return await db.list_conversations(uid=uid, q=q, limit=limit, offset=offset)
+
+    @app.get("/api/conversations/{conv_id}")
+    async def get_conversation(conv_id: str, _uid_hint: Uid) -> dict[str, Any]:
+        conv = await db.get_conversation(conv_id)
+        if conv is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        return conv
+
+    @app.get("/api/daily-summaries")
+    async def list_daily_summaries(
+        _uid_hint: Uid,
+        uid: str | None = None,
+        limit: int = Query(default=31, ge=1, le=366),
+    ) -> list[dict[str, Any]]:
+        return await db.list_daily_summaries(uid=uid, limit=limit)
+
+    return app

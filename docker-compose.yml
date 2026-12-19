@@ -1,0 +1,33 @@
+# Two services from one image: the webhook API and the streaming STT server.
+# Both read settings from ./.env (copy .env.example first).
+# Ports are published on localhost only; put a TLS reverse proxy in front
+# (see docs/nginx.example.conf) to expose them to Omi.
+services:
+  api:
+    build: .
+    command: ["omi-bridge-api"]
+    env_file: .env
+    environment:
+      API_HOST: 0.0.0.0
+      DATABASE_PATH: /data/omi_bridge.db
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - omi-data:/data
+    restart: unless-stopped
+
+  stt:
+    build: .
+    command: ["omi-bridge-stt"]
+    env_file: .env
+    environment:
+      STT_HOST: 0.0.0.0
+      FORWARD_WEBHOOK_URL: http://api:8000/omi/transcript
+    ports:
+      - "127.0.0.1:8767:8767"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  omi-data:

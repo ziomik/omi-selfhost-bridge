@@ -1,0 +1,254 @@
+"""SQLite storage layer (async, via aiosqlite)."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS conversations (
+    id                  TEXT PRIMARY KEY,
+    uid                 TEXT,
+    title               TEXT,
+    overview            TEXT,
+    emoji               TEXT,
+    category            TEXT,
+    started_at          TEXT,
+    finished_at         TEXT,
+    duration_seconds    INTEGER,
+    transcript_text     TEXT,
+    transcript_segments TEXT,   -- JSON array
+    action_items        TEXT,   -- JSON array
+    events              TEXT,   -- JSON array
+    source              TEXT,   -- "omi-webhook" | "realtime-session"
+    raw_payload         TEXT,   -- original JSON, kept for re-processing
+    received_at         REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conversations_started ON conversations(started_at);
+CREATE INDEX IF NOT EXISTS idx_conversations_uid ON conversations(uid);
+
+CREATE TABLE IF NOT EXISTS daily_summaries (
+    id          TEXT PRIMARY KEY,
+    uid         TEXT,
+    date        TEXT,
+    headline    TEXT,
+    overview    TEXT,
+    day_emoji   TEXT,
+    stats       TEXT,           -- JSON object
+    raw_payload TEXT,
+    received_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_daily_date ON daily_summaries(date);
+
+-- Real-time transcript segments waiting for their session to go silent.
+-- Persisted so a restart never loses an in-flight session.
+CREATE TABLE IF NOT EXISTS realtime_segments (
+    row_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id  TEXT NOT NULL,
+    uid         TEXT,
+    segment     TEXT NOT NULL,  -- JSON object
+    received_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rt_session ON realtime_segments(session_id);
+"""
+
+_JSON_COLUMNS = ("transcript_segments", "action_items", "events", "stats")
+
+
+def _decode(row: aiosqlite.Row | None, *, drop_raw: bool = True) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    data = dict(row)
+    for col in _JSON_COLUMNS:
+        if col in data and isinstance(data[col], str):
+            data[col] = json.loads(data[col])
+    if drop_raw:
+        data.pop("raw_payload", None)
+    return data
+
+
+class Database:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    async def init(self) -> None:
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        async with self.connect() as db:
+            await db.execute("PRAGMA journal_mode=WAL")
+            await db.executescript(SCHEMA)
+            await db.commit()
+
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[aiosqlite.Connection]:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            yield db
+
+    # ── conversations ────────────────────────────────────────────────────────
+
+    async def upsert_conversation(
+        self, conv: dict[str, Any], *, db: aiosqlite.Connection | None = None
+    ) -> None:
+        sql = """
+            INSERT INTO conversations (id, uid, title, overview, emoji, category,
+                started_at, finished_at, duration_seconds, transcript_text,
+                transcript_segments, action_items, events, source, raw_payload,
+                received_at)
+            VALUES (:id, :uid, :title, :overview, :emoji, :category, :started_at,
+                :finished_at, :duration_seconds, :transcript_text, :transcript_segments,
+                :action_items, :events, :source, :raw_payload, :received_at)
+            ON CONFLICT(id) DO UPDATE SET
+                uid=excluded.uid, title=excluded.title, overview=excluded.overview,
+                emoji=excluded.emoji, category=excluded.category,
+                started_at=excluded.started_at, finished_at=excluded.finished_at,
+                duration_seconds=excluded.duration_seconds,
+                transcript_text=excluded.transcript_text,
+                transcript_segments=excluded.transcript_segments,
+                action_items=excluded.action_items, events=excluded.events,
+                source=excluded.source, raw_payload=excluded.raw_payload,
+                received_at=excluded.received_at
+        """
+        params = {
+            **conv,
+            "transcript_segments": json.dumps(conv.get("transcript_segments") or []),
+            "action_items": json.dumps(conv.get("action_items") or []),
+            "events": json.dumps(conv.get("events") or []),
+            "raw_payload": json.dumps(conv.get("raw_payload") or {}),
+            "received_at": time.time(),
+        }
+        if db is not None:
+            await db.execute(sql, params)
+            return
+        async with self.connect() as conn:
+            await conn.execute(sql, params)
+            await conn.commit()
+
+    async def get_conversation(self, conv_id: str) -> dict[str, Any] | None:
+        async with self.connect() as db:
+            cur = await db.execute("SELECT * FROM conversations WHERE id=?", (conv_id,))
+            return _decode(await cur.fetchone())
+
+    async def list_conversations(
+        self, *, uid: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        where, args = [], []
+        if uid:
+            where.append("uid=?")
+            args.append(uid)
+        if q:
+            where.append("(title LIKE ? OR overview LIKE ? OR transcript_text LIKE ?)")
+            like = f"%{q}%"
+            args += [like, like, like]
+        clause = f"WHERE {' AND '.join(where)}" if where else ""
+        async with self.connect() as db:
+            cur = await db.execute(
+                f"""SELECT id, uid, title, overview, emoji, category, started_at, finished_at,
+                           duration_seconds, source
+                    FROM conversations {clause}
+                    ORDER BY COALESCE(started_at, '') DESC, received_at DESC
+                    LIMIT ? OFFSET ?""",
+                (*args, limit, offset),
+            )
+            return [dict(r) for r in await cur.fetchall()]
+
+    # ── daily summaries ──────────────────────────────────────────────────────
+
+    async def upsert_daily_summary(self, s: dict[str, Any]) -> None:
+        async with self.connect() as db:
+            await db.execute(
+                """INSERT INTO daily_summaries
+                     (id, uid, date, headline, overview, day_emoji, stats, raw_payload,
+                      received_at)
+                   VALUES (:id, :uid, :date, :headline, :overview, :day_emoji, :stats,
+                      :raw_payload, :received_at)
+                   ON CONFLICT(id) DO UPDATE SET
+                     uid=excluded.uid, date=excluded.date, headline=excluded.headline,
+                     overview=excluded.overview, day_emoji=excluded.day_emoji,
+                     stats=excluded.stats, raw_payload=excluded.raw_payload,
+                     received_at=excluded.received_at""",
+                {
+                    **s,
+                    "stats": json.dumps(s.get("stats") or {}),
+                    "raw_payload": json.dumps(s.get("raw_payload") or {}),
+                    "received_at": time.time(),
+                },
+            )
+            await db.commit()
+
+    async def list_daily_summaries(
+        self, *, uid: str | None = None, limit: int = 31
+    ) -> list[dict[str, Any]]:
+        clause, args = ("WHERE uid=?", [uid]) if uid else ("", [])
+        async with self.connect() as db:
+            cur = await db.execute(
+                f"SELECT * FROM daily_summaries {clause} ORDER BY date DESC LIMIT ?",
+                (*args, limit),
+            )
+            return [_decode(r) for r in await cur.fetchall()]  # type: ignore[misc]
+
+    # ── real-time sessions ───────────────────────────────────────────────────
+
+    async def add_realtime_segments(
+        self, session_id: str, uid: str | None, segments: list[dict[str, Any]]
+    ) -> None:
+        now = time.time()
+        async with self.connect() as db:
+            await db.executemany(
+                "INSERT INTO realtime_segments (session_id, uid, segment, received_at) "
+                "VALUES (?,?,?,?)",
+                [(session_id, uid, json.dumps(s), now) for s in segments],
+            )
+            await db.commit()
+
+    async def stale_session_ids(self, older_than_seconds: float) -> list[str]:
+        cutoff = time.time() - older_than_seconds
+        async with self.connect() as db:
+            cur = await db.execute(
+                "SELECT session_id FROM realtime_segments "
+                "GROUP BY session_id HAVING MAX(received_at) < ?",
+                (cutoff,),
+            )
+            return [r[0] for r in await cur.fetchall()]
+
+    async def read_session(
+        self, session_id: str
+    ) -> tuple[list[dict[str, Any]], str | None, int, float]:
+        """Return (segments, uid, last_row_id, first_received_at) for a session."""
+        async with self.connect() as db:
+            cur = await db.execute(
+                "SELECT row_id, uid, segment, received_at FROM realtime_segments "
+                "WHERE session_id=? ORDER BY row_id",
+                (session_id,),
+            )
+            rows = await cur.fetchall()
+        if not rows:
+            return [], None, 0, 0.0
+        segments = [json.loads(r["segment"]) for r in rows]
+        return segments, rows[0]["uid"], rows[-1]["row_id"], rows[0]["received_at"]
+
+    async def commit_session_flush_discard(self, session_id: str, last_row_id: int) -> None:
+        async with self.connect() as db:
+            await db.execute(
+                "DELETE FROM realtime_segments WHERE session_id=? AND row_id<=?",
+                (session_id, last_row_id),
+            )
+            await db.commit()
+
+    async def commit_session_flush(
+        self, session_id: str, last_row_id: int, conv: dict[str, Any]
+    ) -> None:
+        """Atomically store the conversation and drop the buffered segments."""
+        async with self.connect() as db:
+            await self.upsert_conversation(conv, db=db)
+            await db.execute(
+                "DELETE FROM realtime_segments WHERE session_id=? AND row_id<=?",
+                (session_id, last_row_id),
+            )
+            await db.commit()

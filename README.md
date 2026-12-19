@@ -30,7 +30,7 @@ curl -H "Authorization: Bearer $API_TOKEN" "http://127.0.0.1:8000/api/conversati
 
 Then point the Omi app's webhook and *Custom* transcription fields at your server ([details below](#connecting-the-real-omi-app)). No pendant at hand? The [simulator](#quickstart-about-5-minutes-no-pendant-no-api-key) lets you try everything first.
 
-> **Status: early (v0.1).** The Python code (webhooks, STT server, sessions, simulator) is covered by automated tests and an end-to-end run against the bundled **Omi simulator**; the Dockerfile, `docker-compose.yml`, nginx example and CI workflow are **not** tested. It has **not yet been verified with a physical Omi device or the live Omi app** – see [Known limitations](#known-limitations). Issues and field reports are very welcome.
+> **Status: early (v0.2).** The Python code (webhooks, STT server, sessions, simulator) is covered by automated tests and an end-to-end run against the bundled **Omi simulator**. The Dockerfile and `docker-compose.yml` were built and run with fake tokens and the simulator (Docker Compose v5.1.4); the nginx example and the GitHub CI workflow have **not** been tested. It has **not yet been verified with a physical Omi device or the live Omi app** – see [Known limitations](#known-limitations). Issues and field reports are very welcome.
 
 ## Architecture
 

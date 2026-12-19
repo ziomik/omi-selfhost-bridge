@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Annotated, Any
@@ -25,6 +26,8 @@ from .sessions import flusher_loop
 
 log = logging.getLogger(__name__)
 
+MAX_LIMIT_WITH_TRANSCRIPT = 100
+
 Uid = Annotated[str | None, Depends(require_auth)]
 
 
@@ -33,9 +36,15 @@ def _parse_since(value: str | None) -> float | None:
     if value is None or not value.strip():
         return None
     try:
-        return float(value)
+        number = float(value)
     except ValueError:
-        pass
+        number = None
+    if number is not None:
+        if not math.isfinite(number) or number < 0:
+            raise HTTPException(
+                status_code=422, detail="updated_since must be a finite, non-negative time"
+            )
+        return number
     try:
         parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError:
@@ -185,6 +194,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if unknown:
             raise HTTPException(
                 status_code=422, detail=f"Unknown include value(s): {', '.join(sorted(unknown))}"
+            )
+        if "transcript" in wanted and limit > MAX_LIMIT_WITH_TRANSCRIPT:
+            raise HTTPException(
+                status_code=422,
+                detail=f"limit is at most {MAX_LIMIT_WITH_TRANSCRIPT} with include=transcript",
             )
         return await db.list_conversations(
             uid=uid, q=q, limit=limit, offset=offset, updated_since=since, order=order,

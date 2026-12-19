@@ -73,6 +73,29 @@ def _decode(row: aiosqlite.Row | None, *, drop_raw: bool = True) -> dict[str, An
     return data
 
 
+async def _make_received_at_unique(db: aiosqlite.Connection) -> None:
+    """One-time repair for rows written before 0.2.0, which could share a timestamp.
+
+    Incremental sync relies on ``received_at`` being strictly increasing per write
+    (see ``upsert_conversation``). Ties are nudged apart, keeping their order.
+    """
+    cur = await db.execute(
+        "SELECT 1 FROM conversations GROUP BY received_at HAVING COUNT(*) > 1 LIMIT 1"
+    )
+    if await cur.fetchone() is None:
+        return
+    cur = await db.execute("SELECT id, received_at FROM conversations ORDER BY received_at, rowid")
+    previous = None
+    for row in await cur.fetchall():
+        value = row["received_at"]
+        if previous is not None and value <= previous:
+            value = previous + 0.00001
+            await db.execute(
+                "UPDATE conversations SET received_at=? WHERE id=?", (value, row["id"])
+            )
+        previous = value
+
+
 class Database:
     def __init__(self, path: str) -> None:
         self.path = path
@@ -83,6 +106,7 @@ class Database:
         async with self.connect() as db:
             await db.execute("PRAGMA journal_mode=WAL")
             await db.executescript(SCHEMA)
+            await _make_received_at_unique(db)
             await db.commit()
 
     @asynccontextmanager
@@ -96,6 +120,11 @@ class Database:
     async def upsert_conversation(
         self, conv: dict[str, Any], *, db: aiosqlite.Connection | None = None
     ) -> None:
+        # ``received_at`` is the sync cursor for other tools, so it must grow with
+        # every write in commit order. It is therefore computed *inside* the write
+        # statement (SQLite serialises writers): never earlier than "now", and
+        # always strictly greater than any value already stored, so there are no
+        # ties and a slow writer cannot land behind a cursor that already moved on.
         sql = """
             INSERT INTO conversations (id, uid, title, overview, emoji, category,
                 started_at, finished_at, duration_seconds, transcript_text,
@@ -103,7 +132,9 @@ class Database:
                 received_at)
             VALUES (:id, :uid, :title, :overview, :emoji, :category, :started_at,
                 :finished_at, :duration_seconds, :transcript_text, :transcript_segments,
-                :action_items, :events, :source, :raw_payload, :received_at)
+                :action_items, :events, :source, :raw_payload,
+                MAX(:received_at,
+                    COALESCE((SELECT MAX(received_at) FROM conversations), 0) + 0.00001))
             ON CONFLICT(id) DO UPDATE SET
                 uid=excluded.uid, title=excluded.title, overview=excluded.overview,
                 emoji=excluded.emoji, category=excluded.category,

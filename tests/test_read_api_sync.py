@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 from omi_bridge import API_VERSION, __version__
 
@@ -163,3 +164,107 @@ async def test_transcript_only_appears_when_asked_even_for_large_text(client):
     await post(client, "big", text="word " * 2000)
     default = (await client.get("/api/conversations", headers=AUTH)).json()
     assert "transcript_text" not in json.dumps(default)
+
+
+# ── cursor correctness (review finding: ties and concurrent writers) ─────────
+
+
+async def sync_all(client, limit):
+    cursor, seen = None, []
+    for _ in range(50):
+        params = {"order": "updated_asc", "limit": limit}
+        if cursor is not None:
+            params["updated_since"] = repr(cursor)
+        rows = (await client.get("/api/conversations", headers=AUTH, params=params)).json()
+        if not rows:
+            return seen
+        seen += [r["id"] for r in rows]
+        cursor = rows[-1]["received_at"]
+    raise AssertionError("cursor did not terminate")
+
+
+async def test_identical_clock_readings_still_get_distinct_increasing_received_at(
+    client, monkeypatch
+):
+    monkeypatch.setattr("omi_bridge.db.time", SimpleNamespace(time=lambda: 1000.0))  # frozen
+    for i in range(3):
+        await client.post("/omi/conversation", headers=AUTH, json={"id": f"t{i}"})
+    rows = (await client.get("/api/conversations", headers=AUTH,
+                             params={"order": "updated_asc"})).json()
+    stamps = [r["received_at"] for r in rows]
+    assert [r["id"] for r in rows] == ["t0", "t1", "t2"]
+    assert stamps == sorted(set(stamps)) and len(stamps) == 3
+    assert await sync_all(client, limit=2) == ["t0", "t1", "t2"]  # c2 is not lost
+
+
+async def test_clock_going_backwards_cannot_put_a_write_behind_the_cursor(client, monkeypatch):
+    times = iter([2000.0, 1500.0, 1400.0])
+    monkeypatch.setattr("omi_bridge.db.time", SimpleNamespace(time=lambda: next(times)))
+    for i in range(3):
+        await client.post("/omi/conversation", headers=AUTH, json={"id": f"b{i}"})
+    assert await sync_all(client, limit=1) == ["b0", "b1", "b2"]
+
+
+async def test_concurrent_writers_yield_unique_ordered_stamps(client):
+    await asyncio.gather(*[
+        client.post("/omi/conversation", headers=AUTH, json={"id": f"w{i}"}) for i in range(25)
+    ])
+    rows = (await client.get("/api/conversations", headers=AUTH,
+                             params={"order": "updated_asc", "limit": 100})).json()
+    stamps = [r["received_at"] for r in rows]
+    assert len(rows) == 25 and len(set(stamps)) == 25 and stamps == sorted(stamps)
+    assert sorted(await sync_all(client, limit=7)) == sorted(f"w{i}" for i in range(25))
+
+
+async def test_realtime_flush_also_gets_a_fresh_ordered_stamp(client, app, settings):
+    from omi_bridge.sessions import flush_stale_sessions
+
+    await post(client, "before")
+    await client.post("/omi/transcript", headers=AUTH, params={"session_id": "rt"},
+                      json=[{"text": "a realtime sentence here", "start": 0}])
+    await flush_stale_sessions(app.state.db, settings)
+    await post(client, "after")
+    ids = await sync_all(client, limit=1)
+    assert ids[0] == "before" and ids[-1] == "after" and len(ids) == 3
+
+
+async def test_legacy_timestamp_ties_are_repaired_on_startup(tmp_path):
+    import aiosqlite
+
+    from omi_bridge.db import Database
+
+    path = str(tmp_path / "legacy.db")
+    database = Database(path)
+    await database.init()
+    async with aiosqlite.connect(path) as conn:
+        for cid in ("l0", "l1", "l2"):
+            await conn.execute(
+                "INSERT INTO conversations (id, received_at) VALUES (?, 1000.0)", (cid,)
+            )
+        await conn.commit()
+    await Database(path).init()
+    rows = await database.list_conversations(order="updated_asc", limit=10)
+    stamps = [r["received_at"] for r in rows]
+    assert [r["id"] for r in rows] == ["l0", "l1", "l2"]
+    assert stamps == sorted(set(stamps)) and stamps[0] == 1000.0
+
+
+# ── input validation (review findings) ───────────────────────────────────────
+
+
+async def test_non_finite_or_negative_updated_since_is_422(client):
+    for value in ("nan", "NaN", "inf", "-inf", "1e999", "-5", "-0.5"):
+        r = await client.get("/api/conversations", headers=AUTH, params={"updated_since": value})
+        assert r.status_code == 422, value
+
+
+async def test_limit_is_capped_when_transcripts_are_included(client):
+    ok = await client.get("/api/conversations", headers=AUTH,
+                          params={"include": "transcript", "limit": 100})
+    assert ok.status_code == 200
+    too_many = await client.get("/api/conversations", headers=AUTH,
+                                params={"include": "transcript", "limit": 101})
+    assert too_many.status_code == 422
+    # without transcripts the old maximum still applies
+    assert (await client.get("/api/conversations", headers=AUTH,
+                             params={"limit": 500})).status_code == 200

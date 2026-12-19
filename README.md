@@ -22,7 +22,7 @@
 ### A quick taste
 
 ```bash
-pip install -e . && cp .env.example .env            # edit .env: API_TOKEN (+ DEEPGRAM_API_KEY, FORWARD_WEBHOOK_TOKEN for STT)
+pip install -e . && cp .env.example .env            # edit .env: API_TOKEN and STT_TOKEN (+ DEEPGRAM_API_KEY, FORWARD_WEBHOOK_TOKEN for STT)
 omi-bridge-api &  omi-bridge-stt &                  # webhook API on :8000, custom STT on :8767
 export API_TOKEN=<same value as in .env>
 curl -H "Authorization: Bearer $API_TOKEN" "http://127.0.0.1:8000/api/conversations?q=timeline"
@@ -68,10 +68,10 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
 cp .env.example .env
-# put a random secret in API_TOKEN:
-python -c "import secrets; print(secrets.token_urlsafe(32))"   # paste into .env
+# put a random secret in API_TOKEN and another one in STT_TOKEN (both are required):
+python -c "import secrets; print(secrets.token_urlsafe(32))"   # run twice, paste into .env
 
-pytest -q                       # 27 tests, a few seconds
+pytest -q                       # 52 tests, a few seconds
 ```
 
 Run the stack and exercise it with the simulator. Open three terminals (virtualenv active in each, in the project directory so `.env` is picked up):
@@ -83,7 +83,8 @@ omi-bridge-sim fake-stt-backend
 # 2. Webhook API (short timeouts so you don't wait two minutes for the demo)
 SESSION_SILENCE_TIMEOUT=5 SESSION_FLUSH_INTERVAL=2 omi-bridge-api
 
-# 3. STT server, pointed at the fake backend; use the same value as API_TOKEN
+# 3. STT server, pointed at the fake backend; STT_TOKEN comes from .env,
+#    FORWARD_WEBHOOK_TOKEN must equal API_TOKEN
 DEEPGRAM_API_KEY=fake DEEPGRAM_URL=http://127.0.0.1:9999/v1/listen \
   STT_SEGMENT_SECONDS=2 FORWARD_WEBHOOK_TOKEN=<your API_TOKEN> omi-bridge-stt
 ```
@@ -92,8 +93,9 @@ Then, in a fourth terminal:
 
 ```bash
 TOKEN=<your API_TOKEN>
+STT_TOKEN=<your STT_TOKEN>
 omi-bridge-sim webhooks --token $TOKEN     # POSTs a sample conversation, daily summary, real-time segments
-omi-bridge-sim stt --seconds 3             # streams audio, prints the segments the server answers with
+omi-bridge-sim stt --seconds 3 --token $STT_TOKEN             # streams audio, prints the segments the server answers with
 sleep 8                                    # let the real-time sessions go quiet and flush
 
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/conversations
@@ -112,7 +114,7 @@ POST conversation   -> 200 {"status":"ok","id":"9333c900-34d8-4b26-a428-6ede910c
 POST daily-summary  -> 200 {"status":"ok","id":"f8f90ad1-20ec-4ad9-b279-df7b2661f7b2"}
 POST transcript     -> 200 {"status":"ok","accepted":2,"session_id":"sim-session"}
 
-$ omi-bridge-sim stt --seconds 3
+$ omi-bridge-sim stt --seconds 3 --token $STT_TOKEN
 sent 96000 bytes, waiting for segments...
 <- {"segments": [{"text": "This is a simulated transcript.", "speaker": "SPEAKER_00", "start": 0.5, "end": 3.0}, {"text": "Here is a reply from another speaker.", "speaker": "SPEAKER_01", "start": 3.5, "end": 6.0}]}
 <- {"segments": [{"text": "This is a simulated transcript.", "speaker": "SPEAKER_00", "start": 2.5, "end": 5.0}, {"text": "Here is a reply from another speaker.", "speaker": "SPEAKER_01", "start": 5.5, "end": 8.0}]}
@@ -132,7 +134,7 @@ $ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/conversati
 ### With Docker
 
 ```bash
-cp .env.example .env     # set API_TOKEN, DEEPGRAM_API_KEY, STT_LANGUAGE, FORWARD_WEBHOOK_TOKEN
+cp .env.example .env     # set API_TOKEN, STT_TOKEN, DEEPGRAM_API_KEY, STT_LANGUAGE, FORWARD_WEBHOOK_TOKEN
 docker compose up -d --build
 curl http://127.0.0.1:8000/healthz
 ```

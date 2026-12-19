@@ -3,6 +3,9 @@
 **The API exits with "API_TOKEN is not set".**
 Set `API_TOKEN` in `.env`. For throw-away local tests only: `ALLOW_INSECURE_NO_TOKEN=true`.
 
+**The STT server exits with "STT_TOKEN is not set".**
+Set `STT_TOKEN` in `.env` (any long random string) and connect with `wss://…/?token=<STT_TOKEN>`. For throw-away local tests only: `ALLOW_INSECURE_NO_STT_TOKEN=true`. With Docker, the `stt` container stops until the token is set.
+
 **Omi shows a webhook error / I get 401.**
 Check the URL contains `?token=<API_TOKEN>` exactly. Test it: `curl "https://bridge.example.com/omi/conversation?token=<API_TOKEN>"` should return `{"status":"ok",...}`.
 

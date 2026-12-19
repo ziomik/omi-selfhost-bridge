@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     deepgram_model: str = "nova-3"
     stt_language: str = "en"
     stt_token: str = ""
+    allow_insecure_no_stt_token: bool = False
     stt_segment_seconds: float = 120.0
     stt_conversation_gap_seconds: float = 90.0
     forward_webhook_url: str = ""

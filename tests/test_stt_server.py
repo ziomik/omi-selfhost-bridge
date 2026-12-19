@@ -11,11 +11,13 @@ from websockets.exceptions import ConnectionClosed
 
 from omi_bridge.config import Settings
 from omi_bridge.simulator import generate_pcm
-from omi_bridge.stt.server import SttServer
+from omi_bridge.stt.server import SttServer, check_stt_startup_config, run
 
 
 def make_server(**overrides):
     forwarded = []
+    if "stt_token" not in overrides:
+        overrides.setdefault("allow_insecure_no_stt_token", True)
 
     def handler(request: httpx.Request) -> httpx.Response:
         if "deepgram.invalid" in str(request.url):
@@ -95,3 +97,34 @@ async def test_token_required_when_configured():
         ok = await asyncio.wait_for(stream(f"ws://127.0.0.1:{port}/?token=s3cret", 0.5), 10)
     await server.aclose()
     assert isinstance(ok, list)
+
+
+def test_startup_refuses_without_stt_token():
+    with pytest.raises(RuntimeError, match="STT_TOKEN"):
+        check_stt_startup_config(Settings(_env_file=None))
+
+
+async def test_run_refuses_without_stt_token():
+    with pytest.raises(RuntimeError, match="STT_TOKEN"):
+        await run(Settings(_env_file=None))
+
+
+def test_startup_accepts_token():
+    check_stt_startup_config(Settings(_env_file=None, stt_token="x"))
+
+
+def test_insecure_opt_out_starts_with_strong_warning(caplog):
+    with caplog.at_level("WARNING"):
+        check_stt_startup_config(Settings(_env_file=None, allow_insecure_no_stt_token=True))
+    assert "ANY client" in caplog.text
+
+
+async def test_no_token_rejects_connections_unless_opted_out():
+    # Startup validation bypassed on purpose: the handler must still fail closed.
+    server, _ = make_server(allow_insecure_no_stt_token=False)
+    async with serve(server.handle, "127.0.0.1", 0) as ws_server:
+        port = ws_server.sockets[0].getsockname()[1]
+        with pytest.raises(ConnectionClosed):
+            async with connect(f"ws://127.0.0.1:{port}/") as ws:
+                await ws.recv()
+    await server.aclose()

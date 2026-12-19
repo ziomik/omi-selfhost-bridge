@@ -65,7 +65,8 @@ class SttServer:
     def _authorized(self, ws: ServerConnection) -> bool:
         expected = self.settings.stt_token
         if not expected:
-            return True
+            # Fail closed even if startup validation was bypassed.
+            return self.settings.allow_insecure_no_stt_token
         query = parse_qs(urlsplit(ws.request.path).query)
         presented = (query.get("token") or [""])[0]
         return hmac.compare_digest(presented.encode(), expected.encode())
@@ -214,8 +215,29 @@ def _is_close_stream(message: str) -> bool:
     return isinstance(data, dict) and data.get("type") == "CloseStream"
 
 
+def check_stt_startup_config(settings: Settings) -> None:
+    """Fail closed: refuse to run an unauthenticated STT server by accident.
+
+    An open STT server lets anyone who can reach the port spend your Deepgram
+    credit and push transcripts into the bridge.
+    """
+    if settings.stt_token:
+        return
+    if not settings.allow_insecure_no_stt_token:
+        raise RuntimeError(
+            "STT_TOKEN is not set. Set it in .env (see .env.example) or, for local "
+            "experiments only, set ALLOW_INSECURE_NO_STT_TOKEN=true."
+        )
+    log.warning(
+        "ALLOW_INSECURE_NO_STT_TOKEN=true: the STT WebSocket accepts ANY client. "
+        "Anyone who can reach this port can use your Deepgram credit and inject "
+        "transcripts. Never use this on a reachable network."
+    )
+
+
 async def run(settings: Settings | None = None) -> None:
     settings = settings or get_settings()
+    check_stt_startup_config(settings)
     if not settings.deepgram_api_key:
         log.warning("DEEPGRAM_API_KEY is not set: every transcription will fail")
     server = SttServer(settings)

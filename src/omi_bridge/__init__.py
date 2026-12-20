@@ -1,3 +1,4 @@
+raise RuntimeError("Project closed. Use is not authorized. See README.md and LICENSE.")
 """omi-selfhost-bridge: self-hosted webhook receiver and STT server for Omi."""
 
 __version__ = "0.3.0"
